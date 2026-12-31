@@ -74,7 +74,8 @@ public:
             for (size_t i=0;i<current.size();++i) current[i]+=delta[i];
             if (!--changing) current=target;
         }
-        mix = wanted ? std::min(1.f,mix+step) : std::max(0.f,mix-step);
+        if (!wanted) mix=std::max(0.f,mix-step);
+        else if (mix<1.f) mix=std::min(1.f,mix+step);
         if (mix==0) { z1=z2=0; return x; }
         const float y=current[0]*x+z1;
         z1=current[1]*x-current[3]*y+z2;
@@ -85,8 +86,13 @@ public:
 
 struct EffectCuts {
     Filter beforeLow, beforeHigh, afterLow, afterHigh;
+    CutSetting configured{};
+    bool enabled=false;
 
     void configure(const CutSetting& c, bool on) noexcept {
+        if (enabled==on && configured==c) return;
+        enabled=on;
+        configured=c;
         const bool low = on && c.low>0, high = on && c.high>0;
         beforeLow.configure(FilterShape::HighPass,float(c.low),0.f,low && !c.lowAfter);
         beforeHigh.configure(FilterShape::LowPass,float(c.high),0.f,high && !c.highAfter);

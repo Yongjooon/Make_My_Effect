@@ -12,6 +12,7 @@ struct SlotSetting {
 };
 
 struct RigPreset {
+    bool hasRetiredDrives = false;
     std::array<float, ParameterCount> parameter{};
     std::array<SlotSetting, slotCount> slot;
     std::array<CutSetting, CutTargetCount> cut{};

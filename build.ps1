@@ -19,14 +19,15 @@ function Invoke-Compiler([string]$Path, [string[]]$CompilerArguments) {
 Push-Location -LiteralPath $projectRoot
 try {
     New-Item -ItemType Directory -Force -Path 'build','dist' | Out-Null
-    $flags = @('-std=c++20','-O3','-DNDEBUG','-DUNICODE','-D_UNICODE','-DWINVER=0x0A00',
+    $buildScript = Get-Item -LiteralPath 'build.ps1'
+    $flags = @('-std=c++20','-DNDEBUG','-DUNICODE','-D_UNICODE','-DWINVER=0x0A00',
                '-D_WIN32_WINNT=0x0A00','-DNOMINMAX','-ffunction-sections','-fdata-sections',
                '-Wall','-Wextra','-Ithird_party/asio','-Ithird_party/json',
                '-Ithird_party/nam/simd/a2lite','-Ithird_party/nam/simd/a2full')
     $engineSources = @('third_party/nam/simd/a2lite/nam_a2lite.c','third_party/nam/simd/a2full/nam_a2full.c')
     $engineObjects = @('build/nam_a2lite.o','build/nam_a2full.o')
     for ($i = 0; $i -lt $engineSources.Count; $i++) {
-        $dependencies = @((Get-Item -LiteralPath $engineSources[$i]), (Get-ChildItem -LiteralPath 'third_party/nam/simd' -File -Recurse -Filter '*.h'))
+        $dependencies = @($buildScript, (Get-Item -LiteralPath $engineSources[$i]), (Get-ChildItem -LiteralPath 'third_party/nam/simd' -File -Recurse -Filter '*.h'))
         if (!(Test-Path -LiteralPath $engineObjects[$i]) -or
             ($dependencies | Where-Object { $_.LastWriteTimeUtc -gt (Get-Item -LiteralPath $engineObjects[$i]).LastWriteTimeUtc })) {
             Invoke-Compiler $cc @('-std=c99','-O3','-DNDEBUG','-ffunction-sections','-fdata-sections',
@@ -34,14 +35,16 @@ try {
         }
     }
     $components = if ($ObjectsOnly) {@('capture','rig','asio_host')} else {@('capture','rig','asio_host','preset','ui','ui_draw','ui_actions','diagnostics')}
-    $headers = Get-ChildItem -LiteralPath 'src' -Filter '*.h'
+    $headers = @($buildScript) + @(Get-ChildItem -LiteralPath 'src' -Filter '*.h')
+    $sizeOptimized = @('preset','ui','ui_draw','ui_actions')
     foreach ($component in $components) {
         $src = "src/$component.cpp"
         $out = "build/$component.o"
         if (!(Test-Path -LiteralPath $out) -or
             ((Get-Item -LiteralPath $src).LastWriteTimeUtc -gt (Get-Item -LiteralPath $out).LastWriteTimeUtc) -or
             ($headers | Where-Object { $_.LastWriteTimeUtc -gt (Get-Item -LiteralPath $out).LastWriteTimeUtc })) {
-            Invoke-Compiler $cxx ($flags + @('-c',$src,'-o',$out))
+            $optimization = if ($component -in $sizeOptimized) {'-Os'} else {'-O3'}
+            Invoke-Compiler $cxx ($flags + @($optimization,'-c',$src,'-o',$out))
         }
     }
     if (!$ObjectsOnly) {

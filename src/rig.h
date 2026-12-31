@@ -11,7 +11,8 @@ namespace pb {
 
 constexpr int rate = 48000;
 constexpr int sliceSize = 64;
-constexpr int driveCount = 6;
+constexpr float muteLevelDb = -48.f;
+constexpr int driveCount = 4;
 constexpr int ampSlot = driveCount;
 constexpr int slotCount = driveCount + 1;
 
@@ -36,12 +37,13 @@ enum Parameter {
     CompOn, CompThreshold, CompRatio, CompAttack, CompRelease, CompMakeup,
     BoostOn, BoostDb, Volume, ChorusOn, ChorusRate, ChorusDepth, ChorusMix,
     DelayOn, DelayBpm, DelayDivision, DelayMix, DelayFeedback, DelayRepeats,
-    ReverbOn, ReverbMode, ReverbDecay, ReverbTone, ReverbMix, ReverbFromDelay,
-    MainDb, OutputDb,
+    ReverbOn, ReverbMode, ReverbDecay, ReverbTone, ReverbMix, LegacyReverbFeed, // Retain the preset index.
+    LegacyMainDb, LegacyOutputDb, // Keep the positions of later preset parameters.
     GateHold, CompStyle, CompSustain, CompPickAttack, CompLevel,
     DelayFilter, DelayGrit, DelaySmear, DelayModRate, DelayModDepth,
     ReverbPreDelay, ReverbMod, ReverbSize, ShimmerAmount, ShimmerPitch1, ShimmerPitch2, ShimmerMode,
     AmpBass, AmpMiddle, AmpTreble,
+    InputLevelDb, OutputLevelDb, VolumeOn,
     ParameterCount
 };
 
@@ -69,6 +71,8 @@ constexpr int highCutMin = 400, highCutMax = 20000;
 struct CutSetting {
     int low = 0, high = 0;
     bool lowAfter = false, highAfter = true;
+
+    bool operator==(const CutSetting&) const = default;
 };
 
 struct Readout {
@@ -89,7 +93,7 @@ public:
     Readout meter;
 
     float get(Parameter p) const noexcept;
-    void set(Parameter p, float value) noexcept;
+    bool set(Parameter p, float value) noexcept;
     bool enabled(Parameter p) const noexcept { return get(p) >= 0.5f; }
     void tap(double seconds) noexcept;
     CutSetting cuts(int target) const noexcept;

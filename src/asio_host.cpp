@@ -136,7 +136,7 @@ bool AudioHost::load(HWND handle, const AudioConfig& config) {
     window = handle;
     CLSID clsid{};
     if (FAILED(CLSIDFromString(config.driverId.c_str(), &clsid)))
-        return fail(L"Select a 64-bit ASIO driver in Audio Settings.");
+        return fail(L"Select a 64-bit ASIO driver in Settings → Audio Setup.");
     const auto hr = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, clsid, reinterpret_cast<void**>(&device));
     if (FAILED(hr) || !device) return fail(L"Could not load the ASIO driver. Check the driver installation.");
     if (!device->init(handle)) return fail(L"ASIO driver could not open. Connect the interface and close other audio hosts.");
@@ -279,22 +279,38 @@ void AudioHost::render(long which) noexcept {
     LARGE_INTEGER first{}, last{};
     QueryPerformanceCounter(&first);
     const unsigned mode = _mm_getcsr();
-    _mm_setcsr(mode | 0x8040); // Flush subnormal reverb and compressor tails on this callback.
-    unpack(buffers[0].buffers[which], formats[0], in.data(), bufferFrames);
-    if (probe) probe->process(in.data(),out.data(),bufferFrames);
-    else graph.process(in.data(),out.data(),bufferFrames);
-    for (int i = 1; i < channelCount; ++i)
-        pack(out.data(), formats[i], buffers[i].buffers[which], bufferFrames);
-    _mm_setcsr(mode);
+    constexpr unsigned flushSubnormals=0x8040;
+    const bool restoreMode=(mode & flushSubnormals)!=flushSubnormals;
+    if (restoreMode) _mm_setcsr(mode | flushSubnormals);
+
+    const void* inputBuffer=buffers[0].buffers[which];
+    const float* input=static_cast<const float*>(inputBuffer);
+    if (formats[0]!=ASIOSTFloat32LSB) {
+        unpack(inputBuffer,formats[0],in.data(),bufferFrames);
+        input=in.data();
+    }
+    void* mainOutput=buffers[1].buffers[which];
+    const bool directOutput=formats[1]==ASIOSTFloat32LSB;
+    float* output=directOutput ? static_cast<float*>(mainOutput) : out.data();
+    if (probe) probe->process(input,output,bufferFrames);
+    else graph.process(input,output,bufferFrames);
+    if (!directOutput) pack(output,formats[1],mainOutput,bufferFrames);
+    for (int i=2;i<channelCount;++i)
+        pack(output,formats[i],buffers[i].buffers[which],bufferFrames);
+
+    if (restoreMode) _mm_setcsr(mode);
     if (outputReady) device->outputReady();
     if (probe) return;
     QueryPerformanceCounter(&last);
     auto& meter=graph.meter;
     const auto gap=first.QuadPart-lastCallback;
     if (lastCallback && gap>0) {
-        const auto us=static_cast<unsigned>(std::min(gap,clockFrequency*10)*1000000/clockFrequency);
+        const auto scaled=std::min(gap,clockFrequency*10)*1000000;
         auto peak=meter.longestCallbackUs.load(std::memory_order_relaxed);
-        if (us>peak) meter.longestCallbackUs.compare_exchange_strong(peak,us,std::memory_order_relaxed);
+        if (scaled>=(static_cast<int64_t>(peak)+1)*clockFrequency) {
+            const auto us=static_cast<unsigned>(scaled/clockFrequency);
+            meter.longestCallbackUs.compare_exchange_strong(peak,us,std::memory_order_relaxed);
+        }
         if (gap>longGapTicks) meter.longCallbackGaps.fetch_add(1,std::memory_order_relaxed);
     }
     lastCallback=first.QuadPart;

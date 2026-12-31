@@ -104,9 +104,9 @@ void App::button(RECT r,int id,const std::wstring& value,bool selected) {
 }
 void App::toggle(RECT r,int id,bool on) {
     box(r,panel,focused == id ? accent : border);
-    RECT left=r; left.right-=9;
+    RECT left=r; left.right-=12;
     label(left,on ? L"On" : L"Off",small,on ? textMain : muted,DT_CENTER);
-    const int x=r.right-11, y=(r.top+r.bottom)/2;
+    const int x=r.right-8, y=(r.top+r.bottom)/2;
     fill(rect(x-2,y-2,5,5),on ? accent : border);
     hits.push_back({r,id});
 }
@@ -141,7 +141,7 @@ void App::knob(int x,int y,int width,int id,const std::wstring& title,float low,
         const auto a=contact(mark,26), b=contact(mark,29);
         line(a.x,a.y,b.x,b.y,border);
     }
-    const float angle=-225.f+270.f*knobPosition(hit);
+    const float angle=-225.f+270.f*controlPosition(hit);
     const auto a=contact(angle,9), b=contact(angle,18);
     line(a.x,a.y,b.x,b.y,focused==id ? accent : textMain);
     label(rect(x,y,width,21),title,bold,textMain,DT_CENTER);
@@ -163,126 +163,291 @@ void App::parameterKnob(int x,int y,int width,Parameter p) {
 
 void App::drawSlot(int index,int x,int y,int width) {
     const int selectId=cmdSelect+index;
-    const bool selected=view==3 && index==selection;
-    const auto outer=rect(x,y,width,81);
+    const bool selected=effect==Effect::Capture && index==selection;
+    const auto outer=rect(x,y,width,70);
     box(outer,panel,(focused==selectId || selected) ? accent : border);
     hits.push_back({outer,selectId});
     const auto* info=graph.info(index);
-    const std::wstring name=index==ampSlot ? L"NAM Amp" : L"Drive " + std::to_wstring(index+1);
-    label(rect(x+12,y+3,width-69,34),name,bold);
-    toggle(rect(x+width-52,y+8,42,25),cmdSlotOn+index,info && graph.slot[index].enabled.load());
-    line(x+11,y+38,x+width-11,y+38);
-    label(rect(x+12,y+40,width-24,20),info ? info->name : L"Load NAM",small,info ? textMain : muted);
-    if (info) label(rect(x+12,y+59,width-24,18),info->full ? L"A2 Full" : L"A2 Lite",small,muted);
+    const std::wstring name=index==ampSlot ? L"Amp" : L"Drive " + std::to_wstring(index+1);
+    label(rect(x+9,y+4,width-54,25),name,bold,selected ? accent : textMain);
+    toggle(rect(x+width-42,y+6,35,23),cmdSlotOn+index,info && graph.slot[index].enabled.load());
+    line(x+9,y+32,x+width-9,y+32);
+    label(rect(x+9,y+34,width-18,19),info ? info->name : L"Load NAM",small,info ? textMain : muted);
+    if (info) label(rect(x+9,y+51,width-18,17),info->full ? L"A2 Full" : L"A2 Lite",small,muted);
 }
 
-void App::drawEffects() {
-    label(rect(28,431,134,31),L"Digital Delay",bold);
-    button(rect(166,432,110,31),cmdTap,L"Tap Tempo");
-    const std::wstring divisions[]{L"1/8",L"Dotted 1/8",L"1/4",L"Dotted 1/4"};
-    button(rect(284,432,133,31),cmdParam+DelayDivision,divisions[static_cast<int>(graph.get(DelayDivision))]);
-    button(rect(435,432,111,31),cmdPanel+4,L"Character");
-    const Parameter knobs[]{DelayBpm,DelayMix,DelayFeedback,DelayRepeats};
-    for (int i=0;i<4;++i) parameterKnob(26+131*i,484,123,knobs[i]);
-
-    label(rect(575,431,105,31),L"Reverb",bold);
-    button(rect(676,432,67,31),cmdParam+ReverbMode,L"Hall",!graph.enabled(ReverbMode));
-    button(rect(748,432,84,31),cmdParam+ReverbMode+100,L"Shimmer",graph.enabled(ReverbMode));
-    button(rect(843,432,184,31),cmdParam+ReverbFromDelay,
-           graph.enabled(ReverbFromDelay) ? L"Feed: Amp + Delay" : L"Feed: Amp");
-    button(rect(1039,432,111,31),cmdPanel+5,L"Space");
-    label(rect(579,595,100,22),L"Kill Dry",small,muted);
-    for (int i=0;i<3;++i) parameterKnob(584+185*i,484,164,static_cast<Parameter>(ReverbDecay+i));
-    line(560,435,560,619);
+void App::drawEffectCard(Effect kind,int x,int y,int width,const wchar_t* caption,const std::wstring& value) {
+    const int id=cmdEffect+static_cast<int>(kind);
+    const bool selected=effect==kind;
+    const auto r=rect(x,y,width,54);
+    box(r,panel,(selected || focused==id) ? accent : border);
+    hits.push_back({r,id});
+    const auto power=effectPower(kind);
+    const bool toggleable=power!=ParameterCount;
+    label(rect(x+10,y+3,width-(toggleable ? 57 : 20),25),caption,bold,selected ? accent : textMain);
+    label(rect(x+10,y+28,width-20,20),value,small,muted);
+    if (toggleable) toggle(rect(x+width-42,y+6,35,23),cmdEffectOn+static_cast<int>(kind),graph.enabled(power));
 }
 
-void App::drawDynamics() {
-    label(rect(28,431,180,31),L"Noise Gate",bold);
-    toggle(rect(457,435,62,28),cmdParam+GateOn,graph.enabled(GateOn));
-    for (const auto& [p,x]:{std::pair{GateThreshold,28},std::pair{GateHold,203},std::pair{GateRelease,378}})
-        parameterKnob(x,479,146,p);
-    label(rect(575,431,180,31),L"Compressor",bold);
-    const bool sustainer=graph.enabled(CompStyle);
-    button(rect(897,435,179,28),cmdParam+CompStyle,sustainer ? L"Sustain" : L"Studio");
-    toggle(rect(1088,435,62,28),cmdParam+CompOn,graph.enabled(CompOn));
-    if (sustainer) {
-        for (int i=0;i<3;++i) parameterKnob(584+185*i,479,164,static_cast<Parameter>(CompSustain+i));
-    } else {
-        for (int i=0;i<5;++i) parameterKnob(576+115*i,479,111,static_cast<Parameter>(CompThreshold+i));
+void App::drawEndpoint(Effect kind,int x,int y,const wchar_t* text) {
+    const int id=cmdEffect+static_cast<int>(kind);
+    const bool selected=kind==effect;
+    const auto outer=rect(x-14,y-14,28,28);
+    const auto bounds=screenRect(outer);
+    auto brush=CreateSolidBrush(buttonFace);
+    auto pen=CreatePen(PS_SOLID,1,(selected || focused==id) ? accent : border);
+    const auto oldBrush=SelectObject(canvas,brush), oldPen=SelectObject(canvas,pen);
+    Ellipse(canvas,bounds.left,bounds.top,bounds.right,bounds.bottom);
+    SelectObject(canvas,oldBrush);
+    SelectObject(canvas,oldPen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+    label(outer,text,small,selected ? accent : textMain,DT_CENTER);
+    hits.push_back({outer,id});
+}
+
+void App::drawSignalChain() {
+    label(rect(112,117,210,29),L"Signal chain",small,muted);
+    const auto wire=[&](int x1,int y1,int x2,int y2) { line(x1,y1,x2,y2,RGB(76,82,81)); };
+    const auto arrow=[&](int start,int end,int y) {
+        wire(start,y,end,y);
+        wire(end-4,y-3,end,y);
+        wire(end-4,y+3,end,y);
+    };
+    constexpr int firstX=130, pitch=135, width=126, captureY=151, captureCenter=186;
+    constexpr int inputNode=112, outputNode=1064;
+    constexpr int firstPostX=112, postPitch=144, postWidth=128, mainY=281, wetY=352;
+    constexpr int delaySplit=541, delaySum=735, reverbSplit=765, reverbSum=986, sumRadius=16;
+    constexpr int delayX=555, delayWidth=157, reverbX=782, reverbWidth=178;
+    wire(inputMeterArea.right,captureCenter,inputNode-14,captureCenter);
+    arrow(inputNode+14,firstX,captureCenter);
+    drawEndpoint(Effect::Input,inputNode,captureCenter,L"In");
+    for (int i=0;i<driveCount+2;++i) {
+        const int x=firstX+i*pitch;
+        arrow(x+width,x+pitch,captureCenter);
     }
-    line(560,435,560,625);
+    const int ampCenter=firstX+(driveCount+2)*pitch+width/2;
+    wire(ampCenter,captureY+70,ampCenter,236);
+    wire(ampCenter,236,104,236);
+    wire(104,236,104,mainY);
+    arrow(104,firstPostX,mainY);
+    for (int i=0;i<2;++i) {
+        const int x=firstPostX+i*postPitch;
+        arrow(x+postWidth,x+postPitch,mainY);
+    }
+    arrow(firstPostX+2*postPitch+postWidth,delaySum-sumRadius,mainY);
+    wire(delaySplit,mainY,delaySplit,wetY);
+    arrow(delaySplit,delayX,wetY);
+    wire(delayX+delayWidth,wetY,delaySum,wetY);
+    wire(delaySum,wetY,delaySum,mainY+sumRadius);
+
+    arrow(delaySum+sumRadius,reverbSum-sumRadius,mainY);
+    wire(reverbSplit,mainY,reverbSplit,wetY);
+    arrow(reverbSplit,reverbX,wetY);
+    wire(reverbX+reverbWidth,wetY,reverbSum,wetY);
+    wire(reverbSum,wetY,reverbSum,mainY+sumRadius);
+    arrow(reverbSum+sumRadius,outputNode-14,mainY);
+    wire(outputNode+14,mainY,outputMeterArea.left,mainY);
+    drawEndpoint(Effect::Output,outputNode,mainY,L"Out");
+
+    label(rect(delayX,mainY-25,90,23),L"Dry",small,muted);
+    label(rect(reverbX,mainY-25,135,23),L"Dry + Delay",small,muted);
+    for (const int x:{delaySplit,reverbSplit}) fill(rect(x-2,mainY-2,5,5),RGB(76,82,81));
+    for (const auto& [x,kind]:{std::pair{delaySum,Effect::DelayReturn},std::pair{reverbSum,Effect::ReverbReturn}}) {
+        const auto node=rect(x-sumRadius,mainY-sumRadius,2*sumRadius,2*sumRadius);
+        button(node,cmdEffect+static_cast<int>(kind),L"+",effect==kind);
+    }
+
+    drawEffectCard(Effect::Gate,firstX,captureY+8,width,L"Gate",decimal(graph.get(GateThreshold))+L" dB");
+    drawEffectCard(Effect::Compressor,firstX+pitch,captureY+8,width,L"Comp",graph.enabled(CompStyle) ? L"Sustain" : L"Studio");
+    for (int i=0;i<slotCount;++i)
+        drawSlot(i,firstX+(i+2)*pitch,captureY,width);
+    drawEffectCard(Effect::Boost,firstPostX,mainY-27,postWidth,L"Boost",decimal(graph.get(BoostDb),1)+L" dB");
+    drawEffectCard(Effect::Volume,firstPostX+postPitch,mainY-27,postWidth,L"Volume",decimal(graph.get(Volume))+L" %");
+    drawEffectCard(Effect::Chorus,firstPostX+2*postPitch,mainY-27,postWidth,L"Chorus",decimal(graph.get(ChorusMix))+L" % mix");
+    drawEffectCard(Effect::Delay,delayX,wetY-27,delayWidth,L"Delay",decimal(graph.get(DelayBpm))+L" BPM · Kill Dry");
+    drawEffectCard(Effect::Reverb,reverbX,wetY-27,reverbWidth,L"Reverb",
+                   graph.enabled(ReverbMode) ? L"Shimmer · Kill Dry" : L"Hall · Kill Dry");
+}
+
+void App::drawParameterRow(std::initializer_list<Parameter> knobs) {
+    const int width=std::min(180,900/static_cast<int>(knobs.size()));
+    int x=(canvasW-width*static_cast<int>(knobs.size()))/2;
+    for (const auto p:knobs) {
+        parameterKnob(x,495,width,p);
+        x+=width;
+    }
+}
+
+void App::drawEffectControls() {
+    switch (effect) {
+        case Effect::Gate:
+            drawParameterRow({GateThreshold,GateHold,GateRelease});
+            break;
+        case Effect::Compressor: {
+            const bool sustainer=graph.enabled(CompStyle);
+            button(rect(130,458,125,29),cmdParam+CompStyle,sustainer ? L"Sustain" : L"Studio");
+            if (sustainer) drawParameterRow({CompSustain,CompPickAttack,CompLevel});
+            else drawParameterRow({CompThreshold,CompRatio,CompAttack,CompRelease,CompMakeup});
+            break;
+        }
+        case Effect::Boost: drawParameterRow({BoostDb}); break;
+        case Effect::Volume: drawParameterRow({Volume}); break;
+        case Effect::Chorus: drawParameterRow({ChorusRate,ChorusDepth,ChorusMix}); break;
+        case Effect::Delay: {
+            constexpr const wchar_t* divisions[]{L"1/8",L"Dotted 1/8",L"1/4",L"Dotted 1/4"};
+            button(rect(130,458,112,29),cmdTap,L"Tap Tempo");
+            button(rect(250,458,135,29),cmdParam+DelayDivision,divisions[static_cast<int>(graph.get(DelayDivision))]);
+            drawParameterRow({DelayBpm,DelayFeedback,DelayRepeats});
+            break;
+        }
+        case Effect::Reverb:
+            button(rect(130,458,66,29),cmdParam+ReverbMode,L"Hall",!graph.enabled(ReverbMode));
+            button(rect(204,458,96,29),cmdParam+ReverbMode+100,L"Shimmer",graph.enabled(ReverbMode));
+            drawParameterRow({ReverbDecay,ReverbTone});
+            break;
+        case Effect::DelayReturn: drawFader(DelayMix); break;
+        case Effect::ReverbReturn: drawFader(ReverbMix); break;
+        case Effect::Input: drawFader(InputLevelDb); break;
+        case Effect::Output: drawFader(OutputLevelDb); break;
+        case Effect::Capture: drawCaptureControls(); break;
+        case Effect::Count: break;
+    }
 }
 
 void App::drawDelayDetail() {
-    label(rect(28,431,240,31),L"Delay Character",bold);
-    for (int i=0;i<3;++i) parameterKnob(28+172*i,479,148,static_cast<Parameter>(DelayFilter+i));
-    label(rect(575,431,180,31),L"Modulation",bold);
-    parameterKnob(633,479,180,DelayModRate);
-    parameterKnob(896,479,180,DelayModDepth);
-    line(560,435,560,612);
+    drawParameterRow({DelayFilter,DelayGrit,DelaySmear,DelayModRate,DelayModDepth});
 }
 
 void App::drawReverbDetail() {
-    label(rect(28,431,180,31),L"Space",bold);
-    button(rect(382,433,165,30),cmdParam+ReverbSize,graph.enabled(ReverbSize) ? L"Arena" : L"Concert");
-    parameterKnob(78,479,170,ReverbPreDelay);
-    parameterKnob(315,479,170,ReverbMod);
-    label(rect(575,431,136,31),L"Shimmer",bold);
-    const auto mode=static_cast<int>(graph.get(ShimmerMode));
-    const std::wstring modes[]{L"Input",L"Regenerate",L"Input + Regen"};
-    button(rect(976,433,174,30),cmdParam+ShimmerMode,modes[mode]);
-    for (int i=0;i<3;++i) parameterKnob(584+185*i,479,164,static_cast<Parameter>(ShimmerAmount+i));
-    line(560,435,560,612);
+    button(rect(130,458,115,29),cmdParam+ReverbSize,graph.enabled(ReverbSize) ? L"Arena" : L"Concert");
+    if (graph.enabled(ReverbMode)) {
+        constexpr const wchar_t* modes[]{L"Input",L"Regenerate",L"Input + Regen"};
+        button(rect(253,458,162,29),cmdParam+ShimmerMode,modes[static_cast<int>(graph.get(ShimmerMode))]);
+        drawParameterRow({ReverbPreDelay,ReverbMod,ShimmerAmount,ShimmerPitch1,ShimmerPitch2});
+    } else drawParameterRow({ReverbPreDelay,ReverbMod});
 }
 
-void App::drawLevels() {
-    label(rect(28,431,180,31),L"Chorus",bold);
-    toggle(rect(457,435,62,28),cmdParam+ChorusOn,graph.enabled(ChorusOn));
-    for (int i=0;i<3;++i) parameterKnob(28+172*i,479,148,static_cast<Parameter>(ChorusRate+i));
-    label(rect(575,431,180,31),L"Levels",bold);
-    const Parameter knobs[]{BoostDb,Volume,MainDb,OutputDb};
-    for (int i=0;i<4;++i) parameterKnob(578+144*i,479,137,knobs[i]);
-    line(560,435,560,621);
-}
-
-void App::drawEditor() {
+void App::drawCaptureControls() {
     const bool amp=selection==ampSlot;
     const auto* capture=graph.info(selection);
-    label(rect(28,433,134,32),amp ? L"NAM Amp" : L"Drive "+std::to_wstring(selection+1),bold);
-    label(rect(150,433,427,32),capture ? capture->name : L"No capture loaded",normal,muted);
-    button(rect(593,433,122,32),cmdLoad,L"Open .nam");
-    if (capture) {
-        if (capture->hasLite && capture->hasFull)
-            button(rect(727,433,129,32),cmdMode,capture->full ? L"Use A2 Lite" : L"Use A2 Full");
-        button(rect(868,433,108,32),cmdRemove,L"Unload");
-    }
-    if (!amp) button(rect(989,433,161,32),cmdDriveCuts,L"Low / High Cut");
+    button(rect(130,458,116,29),cmdLoad,L"Open .nam");
     if (!capture) return;
+    if (capture->hasLite && capture->hasFull)
+        button(rect(256,458,132,29),cmdMode,capture->full ? L"Use A2 Lite" : L"Use A2 Full");
+    button(rect(398,458,84,29),cmdRemove,L"Unload");
+    label(rect(496,458,542,29),capture->name,normal,muted);
     const auto input=graph.slot[selection].inputDb.load(), output=graph.slot[selection].outputDb.load();
-    const int gainX=amp ? 32 : 262;
-    const int volumeX=amp ? 940 : 733;
-    knob(gainX,481,198,cmdTrimIn,amp ? L"Gain" : L"Input Trim",-30,24,.5f,decimal(input,1)+L" dB");
+    knob(amp ? 140 : 410,495,180,cmdTrimIn,amp ? L"Gain" : L"Input Trim",-30,24,.5f,decimal(input,1)+L" dB");
     if (amp) {
-        parameterKnob(259,481,198,AmpBass);
-        parameterKnob(486,481,198,AmpMiddle);
-        parameterKnob(713,481,198,AmpTreble);
+        parameterKnob(320,495,180,AmpBass);
+        parameterKnob(500,495,180,AmpMiddle);
+        parameterKnob(680,495,180,AmpTreble);
     }
-    knob(volumeX,481,198,cmdTrimOut,amp ? L"Volume" : L"Output Trim",-30,24,.5f,decimal(output,1)+L" dB");
+    knob(amp ? 860 : 590,495,180,cmdTrimOut,amp ? L"Volume" : L"Output Trim",-30,24,.5f,decimal(output,1)+L" dB");
 }
 
-void App::drawCuts() {
-    const auto c=graph.cuts(cutSelection);
-    const bool wet=cutSelection==CutsDelay || cutSelection==CutsReverb;
-    button(rect(24,433,240,34),cmdCutSelect,cutName(cutSelection)+L"  ▾");
-    label(rect(280,433,295,34),wet ? L"Effect signal only" : L"",small,muted);
+void App::drawCuts(int target) {
+    const auto c=graph.cuts(target);
+    const bool wet=target==CutsDelay || target==CutsReverb;
+    if (wet) label(rect(130,456,264,25),L"Effect signal only",small,muted);
     const auto location=[&](bool after) {
         return wet ? (after ? L"Return" : L"Send") : (after ? L"After" : L"Before");
     };
-    knob(162,472,260,cmdCutLow,L"Low Cut",lowCutMin,lowCutMax,1,frequencyText(c.low),true);
-    knob(748,472,260,cmdCutHigh,L"High Cut",highCutMin,highCutMax,1,frequencyText(c.high),true);
-    button(rect(217,585,150,33),cmdCutLowPlace,location(c.lowAfter));
-    button(rect(803,585,150,33),cmdCutHighPlace,location(c.highAfter));
-    line(585,475,585,616);
+    knob(390,474,188,cmdCutLow,L"Low Cut",lowCutMin,lowCutMax,1,frequencyText(c.low),true);
+    knob(602,474,188,cmdCutHigh,L"High Cut",highCutMin,highCutMax,1,frequencyText(c.high),true);
+    button(rect(427,583,114,27),cmdCutLowPlace,location(c.lowAfter));
+    button(rect(639,583,114,27),cmdCutHighPlace,location(c.highAfter));
+}
+
+void App::drawFader(Parameter parameter) {
+    constexpr int center=canvasW/2;
+    const auto& spec=parameters[parameter];
+    const bool dbLevel=parameter==InputLevelDb || parameter==OutputLevelDb;
+    const Hit hit{rect(center-33,459,66,133),cmdKnob+parameter,spec.minimum,spec.maximum,spec.step,true,false,true};
+    const int top=hit.rect.top+Hit::trackInset;
+    const int bottom=hit.rect.bottom-Hit::trackInset;
+    const int y=bottom-lroundf((bottom-top)*controlPosition(hit));
+    fill(rect(center-3,top,6,bottom-top),background);
+    if (y<bottom) fill(rect(center-2,y,4,bottom-y),accent);
+    const auto mark=[&](float value,const wchar_t* text) {
+        const int tick=bottom-lroundf((bottom-top)*(value-hit.low)/(hit.high-hit.low));
+        line(center+25,tick,center+31,tick,border);
+        label(rect(center+38,tick-9,144,18),text,small,muted);
+    };
+    const float value=graph.get(parameter);
+    std::wstring shown;
+    if (dbLevel) {
+        mark(muteLevelDb,L"Mute");
+        mark(-24,L"-24 dB");
+        mark(0,L"0 dB");
+        shown=value<=muteLevelDb ? L"Mute" : decimal(value,1)+L" dB";
+    } else {
+        mark(0,parameter==DelayMix ? L"0% · Dry only" : L"0% · Dry + Delay");
+        mark(50,L"50%");
+        mark(100,L"100%");
+        shown=decimal(value)+L"%";
+    }
+    const auto handle=rect(center-20,y-7,40,15);
+    box(handle,buttonFace,focused==hit.id ? accent : muted);
+    line(center-11,y,center+11,y,accent);
+    label(rect(center-42,594,84,18),shown,small,textMain,DT_CENTER);
+    hits.push_back(hit);
+}
+
+void App::drawControlPanel() {
+    box(rect(112,405,954,215),panel);
+    constexpr const wchar_t* names[]{L"NAM",L"Noise Gate",L"Compressor",L"Boost",L"Volume",L"Chorus",
+                                      L"Digital Delay",L"Reverb",L"Delay Wet Return",L"Reverb Wet Return",
+                                      L"Input Level",L"Output Level"};
+    std::wstring title=names[static_cast<int>(effect)];
+    if (effect==Effect::Capture)
+        title=selection==ampSlot ? L"NAM Amp" : L"Drive "+std::to_wstring(selection+1);
+    label(rect(130,413,400,32),title,heading);
+    const int midiTarget=selectedMidiTarget();
+    if (midiTarget) {
+        button(rect(555,415,116,28),cmdMidiLearn,learning==midiTarget ? L"Listening…" : L"MIDI Learn",
+               learning==midiTarget);
+        button(rect(679,415,26,28),cmdMidiOptions,L"▾");
+    }
+    const auto cutTarget=selectedCutTarget();
+    const bool details=effect==Effect::Delay || effect==Effect::Reverb;
+    if (cutTarget>=0) {
+        button(rect(921,415,129,28),cmdCuts,L"Low / High Cut",controlPage==ControlPage::Cuts);
+        const int controlsX=details ? 711 : 811;
+        button(rect(controlsX,415,102,28),cmdControls,L"Controls",controlPage==ControlPage::Controls);
+    }
+    if (details)
+        button(rect(821,415,92,28),cmdDetail,effect==Effect::Delay ? L"Character" : L"Space",
+               controlPage==ControlPage::Detail);
+    line(129,450,1049,450);
+    if (controlPage==ControlPage::Cuts) drawCuts(cutTarget);
+    else if (controlPage==ControlPage::Detail && effect==Effect::Delay) drawDelayDetail();
+    else if (controlPage==ControlPage::Detail && effect==Effect::Reverb) drawReverbDetail();
+    else drawEffectControls();
+}
+
+void App::drawMeter(RECT area,bool input) {
+    const auto& meter=graph.meter;
+    const int milli=audio.running() && !probing ? (input ? meter.inputPeakMilli.load() : meter.outputPeakMilli.load()) : 0;
+    const bool flagged=input ? meter.inputClips.load()>0 : meter.clips.load()>0;
+    const int x=area.left;
+    constexpr int barTop=176, barHeight=360, barWidth=15;
+    constexpr int floorDb=-60;
+    const auto db=milli>0 ? 20.f*std::log10(milli*.001f) : static_cast<float>(floorDb);
+    const int level=lroundf((std::clamp(db,static_cast<float>(floorDb),0.f)-floorDb)*barHeight/-floorDb);
+    box(area,panel);
+    label(rect(x,135,72,27),input ? L"Input" : L"Output",bold,textMain,DT_CENTER);
+    fill(rect(x+15,barTop,barWidth,barHeight),background);
+    if (level>0)
+        fill(rect(x+15,barTop+barHeight-level,barWidth,level),db>=-3 ? warning : accent);
+    for (const int mark:{0,-12,-24,-36,-48,-60}) {
+        const int y=barTop-mark*barHeight/-floorDb;
+        line(x+32,y,x+38,y,border);
+        label(rect(x+40,y-9,27,18),std::to_wstring(mark),small,muted);
+    }
+    label(rect(x,549,72,23),milli>0 ? decimal(db,1)+L" dBFS" : L"— dBFS",small,textMain,DT_CENTER);
+    if (flagged) label(rect(x,577,72,24),input ? L"PEAK" : L"CLIP",small,warning,DT_CENTER);
 }
 
 void App::drawStatus() {
@@ -295,19 +460,12 @@ void App::drawStatus() {
     const auto peak=graph.meter.peakTenthPercent.load();
     const auto over=graph.meter.overruns.load(), dropped=graph.meter.driverOverloads.load();
     const auto gaps=graph.meter.longCallbackGaps.load();
-    const bool inputNearFull=graph.meter.inputClips.load()>0, outputClipped=graph.meter.clips.load()>0;
     const auto loaded=std::count_if(graph.slot.begin(),graph.slot.end(),[](const auto& slot) {return slot.enabled.load();});
-    const auto input=std::clamp(graph.meter.inputPeakMilli.load(),0,1000);
-    const auto output=std::clamp(graph.meter.outputPeakMilli.load(),0,1000);
     label(rect(25,638,525,34),L"NAM "+std::to_wstring(loaded)+L"    Buffer "+
           decimal(graph.meter.useTenthPercent.load()*.1f,1)+L"%    Peak "+
           decimal(peak*.1f,1)+L"%    Overruns "+std::to_wstring(over)+L" / Driver "+std::to_wstring(dropped)+
           L" / Gap "+std::to_wstring(gaps),
           small,(over || dropped || gaps) ? warning : muted);
-    label(rect(594,638,32,34),inputNearFull ? L"In !" : L"In",small,inputNearFull ? warning : muted);
-    fill(rect(627,651,105,6),border); fill(rect(627,651,input*105/1000,6),inputNearFull ? warning : accent);
-    label(rect(760,638,37,34),outputClipped ? L"Out !" : L"Out",small,outputClipped ? warning : muted);
-    fill(rect(799,651,105,6),border); fill(rect(799,651,output*105/1000,6),outputClipped ? warning : accent);
     label(rect(921,638,232,34),L"ASIO reported "+decimal(static_cast<float>(audio.reportedLatencyMs()),1)+L" ms",
           small,muted,DT_RIGHT);
 }
@@ -316,7 +474,8 @@ void App::paint(HDC target,RECT dirtyArea) {
     RECT client{};
     GetClientRect(hwnd,&client);
     if (client.right<=0 || client.bottom<=0) return;
-    if (!canvas) {
+    const bool newCanvas=!canvas;
+    if (newCanvas) {
         canvas=CreateCompatibleDC(target);
         image=CreateCompatibleBitmap(target,client.right,client.bottom);
         if (!canvas || !image) { clearCanvas(); return; }
@@ -324,7 +483,9 @@ void App::paint(HDC target,RECT dirtyArea) {
         imageSize={client.right,client.bottom};
         dirtyArea=client;
     }
-    if (dirtyArea.top<screenRect(rect(0,630,canvasW,60)).top) {
+    const auto header=screenRect({0,0,canvasW,112});
+    const auto center=screenRect({97,112,1083,statusArea.top});
+    if (newCanvas || RectVisible(target,&header) || RectVisible(target,&center)) {
         hits.clear();
         HBRUSH brush=CreateSolidBrush(background);
         FillRect(canvas,&client,brush);
@@ -334,74 +495,20 @@ void App::paint(HDC target,RECT dirtyArea) {
             audio.running() ? L"ASIO  ·  48 kHz / " + std::to_wstring(audio.frames()) : L"48 kHz  ·  Audio stopped";
         label(rect(539,13,271,38),rateLabel,small,muted,DT_RIGHT);
         button(rect(824,14,102,35),cmdStart,probing ? L"Stop Test" : audio.running() ? L"Stop Audio" : L"Start Audio");
-        button(rect(935,14,221,35),cmdAudio,L"Audio Settings");
+        button(rect(935,14,221,35),cmdSettings,L"Settings");
         line(24,59,1156,59);
         label(rect(24,74,536,36),presetPath.empty() ? L"Untitled rig" :
               presetPath.stem().wstring() + (dirty ? L" *" : L""),bold);
-        button(rect(751,74,106,36),cmdOpen,L"Open Preset");
-        button(rect(865,74,105,36),cmdSave,L"Save Preset");
-        button(rect(978,74,178,36),cmdMidi,learning ? L"Listening..." : L"MIDI Learn");
-        label(rect(24,120,225,26),L"Signal chain",small,muted);
-        button(rect(978,117,178,29),cmdPage,page ? L"Drives 4–6  ▸  1–3" : L"Drives 1–3  ▸  4–6");
-        for (int i=0;i<3;++i) drawSlot(i+page*3,24+i*190,151,174);
-        drawSlot(ampSlot,594,151,174);
-        for (int i=0;i<5;++i) label(rect(199+i*190,172,14,34),L"›",normal,muted,DT_CENTER);
-        box(rect(784,151,174,81),panel);
-        label(rect(796,155,109,32),L"Boost",bold);
-        toggle(rect(906,159,42,25),cmdParam+BoostOn,graph.enabled(BoostOn));
-        label(rect(796,190,135,32),decimal(graph.get(BoostDb),1)+L" dB",normal,muted);
-        hits.push_back({rect(784,189,174,43),cmdPanel+2});
-        box(rect(974,151,182,81),panel);
-        label(rect(986,155,135,32),L"Volume",bold);
-        label(rect(986,190,146,32),decimal(graph.get(Volume))+L" %",normal,muted);
-        hits.push_back({rect(974,151,182,81),cmdPanel+2});
-
-        line(1065,232,1065,255);
-        line(1065,255,67,255);
-        line(67,255,67,350);
-        const auto route=[&](int y,const std::wstring& caption,const std::wstring& effect,Parameter enable) {
-            line(67,y,100,y);
-            box(rect(100,y-17,115,34),panel);
-            label(rect(100,y-17,115,34),caption,small,textMain,DT_CENTER);
-            line(215,y,241,y);
-            box(rect(241,y-17,258,34),panel);
-            label(rect(251,y-16,170,32),effect,bold);
-            toggle(rect(437,y-13,53,26),cmdParam+enable,graph.enabled(enable));
-            hits.push_back({rect(241,y-17,193,34),cmdPanel});
-        };
-        route(298,L"Main",L"Digital Delay",DelayOn);
-        route(350,L"Reverb",L"Hall / Shimmer",ReverbOn);
-        line(499,298,544,298);
-        line(499,350,938,350);
-        button(rect(544,281,181,34),cmdPanel+2,L"Main  "+decimal(graph.get(MainDb),1)+L" dB");
-        line(725,298,938,298);
-        line(938,298,938,350);
-        box(rect(926,312,24,24),panel);
-        label(rect(926,312,24,24),L"+",small,textMain,DT_CENTER);
-        line(950,324,977,324);
-        box(rect(977,307,178,34),panel);
-        label(rect(977,307,178,34),L"Output",bold,textMain,DT_CENTER);
-
-        line(24,383,1156,383);
-        button(rect(24,391,173,33),cmdPanel,L"Delay & Reverb",view==0);
-        button(rect(205,391,173,33),cmdPanel+1,L"Gate & Compressor",view==1);
-        button(rect(386,391,173,33),cmdPanel+2,L"Chorus & Levels",view==2);
-        button(rect(567,391,173,33),cmdPanel+6,L"Effect Cuts",view==6);
-        if (view==3) {
-            button(rect(748,391,173,33),cmdPanel+3,L"NAM Settings",true);
-            drawEditor();
-        } else if (view==4) {
-            button(rect(748,391,173,33),cmdPanel+4,L"Delay Character",true);
-            drawDelayDetail();
-        } else if (view==5) {
-            button(rect(748,391,173,33),cmdPanel+5,L"Reverb Space",true);
-            drawReverbDetail();
-        } else if (view==6) drawCuts();
-        else if (view==0) drawEffects();
-        else if (view==1) drawDynamics();
-        else drawLevels();
+        button(rect(920,74,112,36),cmdOpen,L"Open Preset");
+        button(rect(1040,74,116,36),cmdSave,L"Save Preset");
+        drawSignalChain();
+        drawControlPanel();
     }
-    drawStatus();
+    const auto inputBounds=screenRect(inputMeterArea), outputBounds=screenRect(outputMeterArea);
+    const auto statusBounds=screenRect(statusArea);
+    if (newCanvas || RectVisible(target,&inputBounds)) drawMeter(inputMeterArea,true);
+    if (newCanvas || RectVisible(target,&outputBounds)) drawMeter(outputMeterArea,false);
+    if (newCanvas || RectVisible(target,&statusBounds)) drawStatus();
     BitBlt(target,dirtyArea.left,dirtyArea.top,dirtyArea.right-dirtyArea.left,dirtyArea.bottom-dirtyArea.top,
            canvas,dirtyArea.left,dirtyArea.top,SRCCOPY);
 }

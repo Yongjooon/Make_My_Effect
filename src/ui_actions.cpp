@@ -46,7 +46,10 @@ std::vector<MidiPort> midiPorts() {
     }
     return ports;
 }
-constexpr std::array<Parameter,7> effectActions{GateOn,CompOn,BoostOn,ChorusOn,DelayOn,ReverbOn,ReverbMode};
+constexpr std::array<Parameter,8> effectActions{GateOn,CompOn,BoostOn,VolumeOn,ChorusOn,DelayOn,ReverbOn,ReverbMode};
+std::wstring midiBindingName(int status,int channel,int number) {
+    return (status==0xb0 ? L"CC " : L"Note ")+std::to_wstring(number)+L" · Ch "+std::to_wstring(channel+1);
+}
 std::wstring driverName(const AudioConfig& config) {
     for (const auto& driver:drivers()) if (driver.id==config.driverId) return driver.name;
     return L"None";
@@ -80,7 +83,7 @@ void App::initial() {
     catch(const std::exception& e) { flash(fromUtf8(e.what())); }
     if (!settings.lastPreset.empty()) loadPreset(settings.lastPreset,true);
     if (!settings.midiDevice.empty() && !openMidi(settings.midiDevice))
-        flash(L"Saved MIDI input is unavailable. Select it again from MIDI Learn.");
+        flash(L"Saved MIDI input is unavailable. Select it again in Settings → MIDI Setup.");
     if (settings.audio.driverId.empty()) {
         const auto list=drivers();
         if (!list.empty()) {
@@ -125,53 +128,99 @@ void App::startAudio() {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
-void App::chooseAudio() {
+void App::chooseSettings() {
     if (probing) return;
     const auto all=drivers();
-    HMENU menu=CreatePopupMenu(), devices=CreatePopupMenu(), in=CreatePopupMenu(),
-          left=CreatePopupMenu(), right=CreatePopupMenu(), sizes=CreatePopupMenu();
+    const auto ports=midiPorts();
+    HMENU menu=CreatePopupMenu(), audioSetup=CreatePopupMenu(), midiSetup=CreatePopupMenu(),
+          devices=CreatePopupMenu(), in=CreatePopupMenu(), left=CreatePopupMenu(), right=CreatePopupMenu(),
+          sizes=CreatePopupMenu(), midiInput=CreatePopupMenu();
+    constexpr UINT midiPortBase=3000;
     const size_t driverCount=std::min<size_t>(all.size(),512);
+    const size_t portCount=std::min<size_t>(ports.size(),500);
     if (!driverCount) item(devices,1,L"No 64-bit ASIO drivers found",false,false);
     for (size_t i=0;i<driverCount;++i)
         item(devices,1000+static_cast<UINT>(i),all[i].name,settings.audio.driverId==all[i].id);
-    submenu(menu,devices,L"ASIO driver");
+    submenu(audioSetup,devices,L"ASIO driver");
     for (int i=0;i<std::clamp(audio.inputCount(),2,32);++i)
         item(in,200+i,L"Input "+std::to_wstring(i+1),i==settings.audio.input);
-    submenu(menu,in,L"Guitar input");
+    submenu(audioSetup,in,L"Guitar input");
     item(right,400,L"Off",settings.audio.outputRight<0);
     for (int i=0;i<std::clamp(audio.outputCount(),2,32);++i) {
         item(left,300+i,L"Output "+std::to_wstring(i+1),i==settings.audio.outputLeft);
         item(right,401+i,L"Output "+std::to_wstring(i+1),i==settings.audio.outputRight);
     }
-    submenu(menu,left,L"Main output");
-    submenu(menu,right,L"Duplicate mono to");
+    submenu(audioSetup,left,L"Main output");
+    submenu(audioSetup,right,L"Duplicate mono to");
     constexpr int sizeOptions[]{32,64,128,256,512,1024,2048};
     for (UINT i=0;i<std::size(sizeOptions);++i)
         item(sizes,500+i,std::to_wstring(sizeOptions[i])+L" samples",sizeOptions[i]==settings.audio.requestedFrames);
-    submenu(menu,sizes,L"Buffer size");
-    separator(menu);
-    item(menu,2,L"Open driver control panel",false,!settings.audio.driverId.empty());
-    item(menu,3,L"Reset performance counters",false,audio.running());
-    item(menu,4,L"Save performance report");
-    item(menu,5,L"Measure round trip...",false,!settings.audio.driverId.empty());
+    submenu(audioSetup,sizes,L"Buffer size");
+    separator(audioSetup);
+    item(audioSetup,2,L"Open driver control panel",false,!settings.audio.driverId.empty());
+    item(audioSetup,3,L"Reset performance counters",false,audio.running());
+    item(audioSetup,4,L"Save performance report");
+    item(audioSetup,5,L"Measure round trip...",false,!settings.audio.driverId.empty());
+    submenu(menu,audioSetup,L"Audio Setup");
+
+    item(midiInput,midiPortBase,L"None",settings.midiDevice.empty());
+    for (size_t i=0;i<portCount;++i)
+        item(midiInput,midiPortBase+1+static_cast<UINT>(i),ports[i].name,settings.midiDevice==ports[i].name);
+    submenu(midiSetup,midiInput,L"MIDI input");
+    item(midiSetup,targetProgram,L"Bind Program Change to saved preset",false,!presetPath.empty() && !dirty);
+    separator(midiSetup);
+    item(midiSetup,10,L"Calibrate expression heel");
+    item(midiSetup,11,L"Calibrate expression toe");
+    item(midiSetup,12,L"Reset expression range");
+    item(midiSetup,13,L"Cancel Learn",false,learning || calibrate);
+    item(midiSetup,14,L"Clear MIDI bindings",false,!settings.bindings.empty() ||
+         std::any_of(settings.programPaths.begin(),settings.programPaths.end(),[](const auto& entry){return !entry.empty();}));
+    submenu(menu,midiSetup,L"MIDI Setup");
+
     const auto location=screenRect({935,50,935,50});
     const auto id=show(hwnd,menu,location.left,location.top);
     if (!id) return;
-    if (id==2) {
+    if (id>=midiPortBase && id<=midiPortBase+portCount) {
+        learning=calibrate=0;
+        const auto name=id==midiPortBase ? std::wstring{} : ports[id-midiPortBase-1].name;
+        if (openMidi(name)) { flash(name.empty() ? L"MIDI disabled." : name); saveSettings(); }
+        else flash(L"Could not open the selected MIDI input.");
+    } else if (id==targetProgram) beginMidiLearn(targetProgram);
+    else if (id>=10 && id<=14) {
+        learning=calibrate=0;
+        if (id==10 || id==11) {
+            if (!midi) flash(L"Choose a MIDI input in Settings.");
+            else {
+                calibrate=static_cast<int>(id);
+                flash(id==10 ? L"Move the learned expression pedal to heel and send a value." :
+                               L"Move the learned expression pedal to toe and send a value.");
+            }
+        } else if (id==12) {
+            settings.expressionMin=0; settings.expressionMax=127;
+            saveSettings(); flash(L"Expression range reset.");
+        } else if (id==13) flash(L"MIDI Learn cancelled.");
+        else if (MessageBoxW(hwnd,L"Clear all MIDI mappings and program assignments?",L"MIDI Setup",
+                             MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES) {
+            settings.bindings.clear();
+            settings.programPaths.fill({});
+            saveSettings(); flash(L"MIDI mappings cleared.");
+        }
+    } else if (id==2) {
         if (!audio.driverPanel(hwnd,settings.audio)) flash(audio.message);
-        InvalidateRect(hwnd,nullptr,FALSE);
-        return;
+    } else if (id==3) { graph.meter.clear(); flash(L"Performance counters reset."); }
+    else if (id==4) writeReport();
+    else if (id==5) beginLatencyTest();
+    else {
+        if (id>=1000 && id<1000+driverCount) settings.audio.driverId=all[id-1000].id;
+        else if (id>=200 && id<232) settings.audio.input=static_cast<int>(id)-200;
+        else if (id>=300 && id<332) settings.audio.outputLeft=static_cast<int>(id)-300;
+        else if (id>=400 && id<433) settings.audio.outputRight=static_cast<int>(id)-401;
+        else if (id>=500 && id<500+std::size(sizeOptions)) settings.audio.requestedFrames=sizeOptions[id-500];
+        else return;
+        if (audio.running()) { audio.close(); startAudio(); }
+        else { flash(driverName(settings.audio)+L" selected."); saveSettings(); }
     }
-    if (id==3) { graph.meter.clear(); flash(L"Performance counters reset."); return; }
-    if (id==4) { writeReport(); return; }
-    if (id==5) { beginLatencyTest(); return; }
-    if (id>=1000 && id<1000+driverCount) settings.audio.driverId=all[id-1000].id;
-    else if (id>=200 && id<232) settings.audio.input=static_cast<int>(id)-200;
-    else if (id>=300 && id<332) settings.audio.outputLeft=static_cast<int>(id)-300;
-    else if (id>=400 && id<433) settings.audio.outputRight=static_cast<int>(id)-401;
-    else if (id>=500 && id<500+std::size(sizeOptions)) settings.audio.requestedFrames=sizeOptions[id-500];
-    if (audio.running()) { audio.close(); startAudio(); }
-    else { flash(driverName(settings.audio)+L" selected."); saveSettings(); }
+    InvalidateRect(hwnd,nullptr,FALSE);
 }
 
 void App::beginLatencyTest() {
@@ -268,83 +317,89 @@ bool App::openMidi(const std::wstring& name) {
     return false;
 }
 
-void App::chooseMidi() {
-    HMENU menu=CreatePopupMenu(), portsMenu=CreatePopupMenu(),
-          toggles=CreatePopupMenu(), holds=CreatePopupMenu();
-    const auto ports=midiPorts();
-    item(portsMenu,1000,L"None",settings.midiDevice.empty());
-    const size_t count=std::min<size_t>(ports.size(),500);
-    for (size_t i=0;i<count;++i) item(portsMenu,1001+static_cast<UINT>(i),ports[i].name,settings.midiDevice==ports[i].name);
-    submenu(menu,portsMenu,L"MIDI input");
-    for (int i=0;i<slotCount;++i) {
-        const auto name=i==ampSlot ? L"NAM Amp" : L"Drive "+std::to_wstring(i+1);
-        item(toggles,targetSlot+i,name);
-        item(holds,4000+targetSlot+i,name);
-    }
-    for (const auto p:effectActions) {
-        const std::wstring name=p==ReverbMode ? L"Hall / Shimmer" : parameters[p].name;
-        item(toggles,targetParam+p,name);
-        item(holds,4000+targetParam+p,name);
-    }
-    submenu(menu,toggles,L"Learn effect toggle");
-    submenu(menu,holds,L"Learn momentary switch");
-    item(menu,targetVolume,L"Learn expression volume (CC)");
-    item(menu,targetTap,L"Learn tap tempo");
-    item(menu,targetProgram,L"Bind Program Change to saved preset",false,!presetPath.empty() && !dirty);
-    separator(menu);
-    item(menu,10,L"Calibrate expression heel");
-    item(menu,11,L"Calibrate expression toe");
-    item(menu,12,L"Reset expression range");
-    item(menu,13,L"Cancel Learn",false,learning || calibrate);
-    item(menu,14,L"Clear MIDI bindings",false,!settings.bindings.empty() ||
-         std::any_of(settings.programPaths.begin(),settings.programPaths.end(),[](const auto& entry){return !entry.empty();}));
-    const auto location=screenRect({978,112,978,112});
-    const auto id=show(hwnd,menu,location.left,location.top);
-    if (!id) return;
-    learning=calibrate=0;
-    if (id>=1000 && id<=1000+count) {
-        const auto name=id==1000 ? std::wstring{} : ports[id-1001].name;
-        if (openMidi(name)) { flash(name.empty() ? L"MIDI disabled." : name); saveSettings(); }
-        else flash(L"Could not open the selected MIDI input.");
-    } else if (!midi && (id>=2000 || id==10 || id==11)) flash(L"Select a MIDI input first.");
-    else if (id==10 || id==11) {
-        calibrate=static_cast<int>(id);
-        flash(id==10 ? L"Move the learned expression pedal to heel and send a value." :
-                       L"Move the learned expression pedal to toe and send a value.");
-    } else if (id==12) {
-        settings.expressionMin=0; settings.expressionMax=127;
-        saveSettings(); flash(L"Expression range reset.");
-    } else if (id==13) flash(L"MIDI Learn cancelled.");
-    else if (id==14) {
-        if (MessageBoxW(hwnd,L"Clear all MIDI mappings and program assignments?",L"MIDI Learn",
-                        MB_YESNO | MB_ICONQUESTION) == IDYES) {
-            settings.bindings.clear();
-            settings.programPaths.fill({});
-            saveSettings(); flash(L"MIDI mappings cleared.");
-        }
-    } else if (id>=2000) {
-        momentary=id>=6000;
-        learning=static_cast<int>(id)-(momentary?4000:0);
-        flash(learning==targetProgram ? L"Send a MIDI Program Change to assign this preset." :
-              L"Move the pedal or press the footswitch now.");
+int App::selectedMidiTarget() const noexcept {
+    if (effect==Effect::Capture) return selection==ampSlot ? targetAmp : targetSlot+selection;
+    const auto parameter=effectPower(effect);
+    return parameter==ParameterCount ? 0 : targetParam+parameter;
+}
+
+void App::beginMidiLearn(int target,bool followsSwitch) {
+    if (!target) return;
+    calibrate=0;
+    if (learning==target && momentary==followsSwitch) {
+        learning=0;
+        flash(L"MIDI Learn cancelled.");
+    } else if (!midi) {
+        flash(L"Choose a MIDI input in Settings → MIDI Setup.");
+    } else {
+        learning=target;
+        momentary=followsSwitch;
+        if (target==targetProgram) flash(L"Send a MIDI Program Change to assign this preset.");
+        else if (target==targetVolume) flash(L"Move the expression pedal to learn its MIDI CC.");
+        else if (followsSwitch) flash(L"Send the footswitch On value. High is On, low is Off.");
+        else flash(L"Press the footswitch to assign it.");
     }
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
+void App::chooseMidiOptions() {
+    const int target=selectedMidiTarget();
+    if (!target) return;
+    HMENU menu=CreatePopupMenu();
+    const auto mapped=std::find_if(settings.bindings.begin(),settings.bindings.end(),
+                                  [target](const MidiBinding& binding) { return binding.action==target; });
+    if (mapped!=settings.bindings.end()) {
+        item(menu,0,midiBindingName(mapped->status,mapped->channel,mapped->data),false,false);
+        separator(menu);
+    }
+    item(menu,1,L"Learn direct On/Off");
+    int secondary=0;
+    if (effect==Effect::Volume) { secondary=targetVolume; item(menu,2,L"Learn expression (CC)"); }
+    if (effect==Effect::Delay) { secondary=targetTap; item(menu,2,L"Learn tap tempo"); }
+    if (effect==Effect::Reverb) { secondary=targetParam+ReverbMode; item(menu,2,L"Learn Hall / Shimmer"); }
+    if (mapped!=settings.bindings.end()) item(menu,3,L"Remove On/Off mapping");
+    const auto location=screenRect({679,444,679,444});
+    const auto id=show(hwnd,menu,location.left,location.top);
+    if (id==1) beginMidiLearn(target,true);
+    else if (id==2) beginMidiLearn(secondary);
+    else if (id==3) {
+        std::erase_if(settings.bindings,[target](const MidiBinding& binding) { return binding.action==target; });
+        if (learning==target) learning=0;
+        saveSettings();
+        flash(L"MIDI mapping removed.");
+        InvalidateRect(hwnd,nullptr,FALSE);
+    }
+}
+
 void App::actionMidi(int action,int value,bool hold) {
+    bool changed=false;
     if (action==targetVolume) {
         const float step=100.f/static_cast<float>(settings.expressionMax-settings.expressionMin);
-        graph.set(Volume,(value-settings.expressionMin)*step);
-    } else if (action==targetTap) graph.tap(nowSeconds());
-    else if (action>=targetSlot && action<targetSlot+slotCount) {
-        const int index=action-targetSlot;
-        if (graph.info(index)) graph.slot[index].enabled.store(hold ? value>=64 : !graph.slot[index].enabled.load());
+        changed=graph.set(Volume,(value-settings.expressionMin)*step);
+    } else if (action==targetTap) {
+        const float tempo=graph.get(DelayBpm);
+        graph.tap(nowSeconds());
+        changed=graph.get(DelayBpm)!=tempo;
+    } else if (action==targetAmp || (action>=targetSlot && action<targetSlot+driveCount)) {
+        const int index=action==targetAmp ? ampSlot : action-targetSlot;
+        if (graph.info(index)) {
+            auto& enabled=graph.slot[index].enabled;
+            const bool next=hold ? value>=64 : !enabled.load();
+            changed=enabled.exchange(next)!=next;
+        }
     } else if (action>=targetParam && action<targetParam+ParameterCount) {
         const auto p=static_cast<Parameter>(action-targetParam);
         if (std::find(effectActions.begin(),effectActions.end(),p)!=effectActions.end())
-            graph.set(p,hold ? value>=64 : !graph.enabled(p));
+            changed=graph.set(p,hold ? value>=64 : !graph.enabled(p));
     }
+    if (!changed) return;
     dirty=true;
+    // Continuous CC updates reach the DSP immediately, with a separate visual refresh.
+    if (action==targetVolume) {
+        if (midiPaintPending) return;
+        midiPaintPending=SetTimer(hwnd,3,33,nullptr)!=0;
+        if (midiPaintPending) return;
+    }
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
@@ -384,7 +439,7 @@ void App::midiMessage(DWORD packed) {
         settings.bindings.push_back({learning,type,channel,data,momentary,false});
         if (learning==targetVolume) actionMidi(targetVolume,amount,false);
         learning=0;
-        saveSettings(); flash(L"MIDI mapped.");
+        saveSettings(); flash(L"MIDI mapped: "+midiBindingName(type,channel,data));
         InvalidateRect(hwnd,nullptr,FALSE);
         return;
     }
@@ -419,10 +474,13 @@ void App::loadCapture(int slot,bool changeMode) {
 
 bool App::loadPreset(const fs::path& file,bool quiet) {
     try {
-        RigPreset::read(file).apply(graph);
+        const auto preset=RigPreset::read(file);
+        preset.apply(graph);
         presetPath=file;
         dirty=false;
-        if (!quiet) { saveSettings(); flash(L"Preset loaded."); }
+        if (!quiet) saveSettings();
+        if (preset.hasRetiredDrives) flash(L"Preset loaded. This board uses drives 1–4.");
+        else if (!quiet) flash(L"Preset loaded.");
         InvalidateRect(hwnd,nullptr,FALSE);
         return true;
     } catch(const std::exception& e) {
@@ -436,7 +494,7 @@ void App::openPreset() {
     if (!selected.empty()) loadPreset(selected);
 }
 void App::savePreset() {
-    const auto location=screenRect({865,112,865,112});
+    const auto location=screenRect({1040,112,1040,112});
     HMENU menu=CreatePopupMenu();
     item(menu,1,L"Save",false,!presetPath.empty());
     item(menu,2,L"Save As...");
@@ -483,44 +541,63 @@ void App::writeReport() {
     flash(out ? L"Performance report saved." : L"Could not save the performance report.");
 }
 
-std::wstring cutName(int target) {
-    if (target>=0 && target<driveCount) return L"Drive "+std::to_wstring(target+1);
-    static const wchar_t* names[]{L"Noise Gate",L"Compressor",L"Boost",L"Volume",L"Chorus",L"Digital Delay",L"Reverb"};
-    if (target>=CutsGate && target<CutTargetCount) return names[target-CutsGate];
-    return L"Effect";
-}
-
-void App::chooseCuts() {
-    HMENU menu=CreatePopupMenu();
-    constexpr int first=1300;
-    for (int i=0;i<CutTargetCount;++i) {
-        if (i==CutsGate) separator(menu);
-        item(menu,first+i,cutName(i),i==cutSelection);
+Parameter effectPower(Effect effect) noexcept {
+    switch (effect) {
+        case Effect::Gate: return GateOn;
+        case Effect::Compressor: return CompOn;
+        case Effect::Boost: return BoostOn;
+        case Effect::Volume: return VolumeOn;
+        case Effect::Chorus: return ChorusOn;
+        case Effect::Delay: return DelayOn;
+        case Effect::Reverb: return ReverbOn;
+        default: return ParameterCount;
     }
-    const auto where=screenRect({24,469,24,469});
-    const auto choice=show(hwnd,menu,where.left,where.top);
-    if (choice>=first && choice<first+CutTargetCount) cutSelection=static_cast<int>(choice)-first;
 }
 
-float App::knobValue(int id) const {
+int App::selectedCutTarget() const noexcept {
+    switch (effect) {
+        case Effect::Capture: return selection < driveCount ? selection : -1;
+        case Effect::Gate: return CutsGate;
+        case Effect::Compressor: return CutsCompressor;
+        case Effect::Boost: return CutsBoost;
+        case Effect::Volume: return CutsVolume;
+        case Effect::Chorus: return CutsChorus;
+        case Effect::Delay: return CutsDelay;
+        case Effect::Reverb: return CutsReverb;
+        default: return -1;
+    }
+}
+
+void App::selectEffect(Effect kind) {
+    if (effect != kind) controlPage=ControlPage::Controls;
+    effect=kind;
+}
+
+void App::selectCapture(int index) {
+    if (selection != index) controlPage=ControlPage::Controls;
+    selection=index;
+    selectEffect(Effect::Capture);
+}
+
+float App::controlValue(int id) const {
     if (id==cmdTrimIn) return graph.slot[selection].inputDb.load();
     if (id==cmdTrimOut) return graph.slot[selection].outputDb.load();
-    if (id==cmdCutLow) return static_cast<float>(graph.cuts(cutSelection).low);
-    if (id==cmdCutHigh) return static_cast<float>(graph.cuts(cutSelection).high);
+    if (id==cmdCutLow) return static_cast<float>(graph.cuts(selectedCutTarget()).low);
+    if (id==cmdCutHigh) return static_cast<float>(graph.cuts(selectedCutTarget()).high);
     return graph.get(static_cast<Parameter>(id-cmdKnob));
 }
 
-float App::knobPosition(const Hit& hit) const {
-    const float value=knobValue(hit.id);
+float App::controlPosition(const Hit& hit) const {
+    const float value=controlValue(hit.id);
     if (!hit.logHz) return std::clamp((value-hit.low)/(hit.high-hit.low),0.f,1.f);
     if (value<=0) return 0;
     constexpr float detent=.06f;
     return detent+(1.f-detent)*std::clamp(std::log(value/hit.low)/std::log(hit.high/hit.low),0.f,1.f);
 }
 
-void App::setKnob(const Hit& hit,float position,int direction) {
-    if (!hit.knob) return;
-    const float current=knobValue(hit.id);
+void App::setControl(const Hit& hit,float position,int direction) {
+    if (!hit.adjustable) return;
+    const float current=controlValue(hit.id);
     float value=0;
     if (hit.logHz) {
         constexpr float detent=.06f;
@@ -539,53 +616,63 @@ void App::setKnob(const Hit& hit,float position,int direction) {
     if (hit.id==cmdTrimIn) graph.slot[selection].inputDb.store(value);
     else if (hit.id==cmdTrimOut) graph.slot[selection].outputDb.store(value);
     else if (hit.id==cmdCutLow || hit.id==cmdCutHigh) {
-        auto c=graph.cuts(cutSelection);
+        auto c=graph.cuts(selectedCutTarget());
         if (hit.id==cmdCutLow) c.low=static_cast<int>(value);
         else c.high=static_cast<int>(value);
-        graph.setCuts(cutSelection,c);
+        graph.setCuts(selectedCutTarget(),c);
     } else graph.set(static_cast<Parameter>(hit.id-cmdKnob),value);
     dirty=true;
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
-void App::resetKnob(const Hit& hit) {
+void App::resetControl(const Hit& hit) {
     if (hit.logHz) {
-        setKnob(hit,0);
+        setControl(hit,0);
         return;
     }
     const float value=hit.id==cmdTrimIn || hit.id==cmdTrimOut ? 0.f :
                       parameters[hit.id-cmdKnob].initial;
-    setKnob(hit,(value-hit.low)/(hit.high-hit.low));
+    setControl(hit,(value-hit.low)/(hit.high-hit.low));
 }
 
 void App::dispatch(int id) {
     if (id==cmdOpen) openPreset();
     else if (id==cmdSave) savePreset();
-    else if (id==cmdAudio) chooseAudio();
-    else if (id==cmdMidi) chooseMidi();
+    else if (id==cmdSettings) chooseSettings();
+    else if (id==cmdMidiLearn) beginMidiLearn(selectedMidiTarget());
+    else if (id==cmdMidiOptions) chooseMidiOptions();
     else if (id==cmdStart) {
         if (probing) stopLatencyTest(L"Test stopped. Disconnect the test cable before restarting.");
         else if (audio.running()) { audio.close(); flash(L"Audio stopped."); }
         else startAudio();
     } else if (id==cmdTap) { graph.tap(nowSeconds()); dirty=true; }
-    else if (id==cmdPage) page=1-page;
-    else if (id>=cmdPanel && id<=cmdPanel+6) view=id-cmdPanel;
-    else if (id==cmdCutSelect) chooseCuts();
-    else if (id==cmdDriveCuts) {
-        if (selection<driveCount) { cutSelection=selection; view=6; }
-    } else if (id==cmdCutLowPlace || id==cmdCutHighPlace) {
-        auto c=graph.cuts(cutSelection);
+    else if (id>=cmdEffect && id<cmdEffect+static_cast<int>(Effect::Count))
+        selectEffect(static_cast<Effect>(id-cmdEffect));
+    else if (id>=cmdEffectOn && id<cmdEffectOn+static_cast<int>(Effect::Count)) {
+        const auto kind=static_cast<Effect>(id-cmdEffectOn);
+        const auto parameter=effectPower(kind);
+        if (parameter!=ParameterCount) {
+            selectEffect(kind);
+            graph.set(parameter,!graph.enabled(parameter));
+            dirty=true;
+        }
+    } else if (id==cmdControls) controlPage=ControlPage::Controls;
+    else if (id==cmdDetail && (effect==Effect::Delay || effect==Effect::Reverb)) controlPage=ControlPage::Detail;
+    else if (id==cmdCuts && selectedCutTarget()>=0) controlPage=ControlPage::Cuts;
+    else if ((id==cmdCutLowPlace || id==cmdCutHighPlace) && selectedCutTarget()>=0) {
+        auto c=graph.cuts(selectedCutTarget());
         if (id==cmdCutLowPlace) c.lowAfter=!c.lowAfter;
         else c.highAfter=!c.highAfter;
-        graph.setCuts(cutSelection,c);
+        graph.setCuts(selectedCutTarget(),c);
         dirty=true;
     }
-    else if (id>=cmdSelect && id<cmdSelect+slotCount) { selection=id-cmdSelect; view=3; }
+    else if (id>=cmdSelect && id<cmdSelect+slotCount) selectCapture(id-cmdSelect);
     else if (id>=cmdSlotOn && id<cmdSlotOn+slotCount) {
         const int index=id-cmdSlotOn;
+        selectCapture(index);
         if (graph.info(index)) {
             graph.slot[index].enabled.store(!graph.slot[index].enabled.load()); dirty=true;
-        } else { selection=index; view=3; loadCapture(index,false); }
+        } else loadCapture(index,false);
     } else if (id==cmdLoad || id==cmdMode) loadCapture(selection,id==cmdMode);
     else if (id==cmdRemove) { graph.install(selection,nullptr); dirty=true; }
     else if (id==cmdParam+ReverbMode+100) { graph.set(ReverbMode,1); dirty=true; }

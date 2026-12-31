@@ -28,10 +28,24 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             return 0;
         }
         case WM_TIMER: {
-            if (probing) pollLatencyTest();
-            graph.collect(!audio.running());
-            const RECT status=screenRect({0,630,canvasW,canvasH});
-            if (audio.running()) InvalidateRect(hwnd,&status,FALSE);
+            if (wp==3) {
+                KillTimer(hwnd,3);
+                midiPaintPending=false;
+                InvalidateRect(hwnd,nullptr,FALSE);
+            } else if (wp==2) {
+                const bool active=audio.running() && !probing;
+                if (active || metersRunning) {
+                    const auto input=screenRect(inputMeterArea), output=screenRect(outputMeterArea);
+                    InvalidateRect(hwnd,&input,FALSE);
+                    InvalidateRect(hwnd,&output,FALSE);
+                }
+                metersRunning=active;
+            } else {
+                if (probing) pollLatencyTest();
+                graph.collect(!audio.running());
+                const auto status=screenRect(statusArea);
+                if (audio.running()) InvalidateRect(hwnd,&status,FALSE);
+            }
             return 0;
         }
         case WM_LBUTTONDOWN: {
@@ -42,11 +56,14 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             focused=hit->id;
             picked=*hit;
             SetCapture(hwnd);
-            if (picked.knob) {
+            if (picked.adjustable) {
                 dragging=true;
-                grabX=pt.x;
-                grabY=pt.y;
-                grabPosition=knobPosition(picked);
+                if (picked.fader) setControl(picked,picked.faderPositionAt(pt.y));
+                else {
+                    grabX=pt.x;
+                    grabY=pt.y;
+                    grabPosition=controlPosition(picked);
+                }
             }
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
@@ -54,13 +71,15 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
         case WM_MOUSEMOVE:
             if (dragging) {
                 const int x=logicalX(GET_X_LPARAM(lp)), y=logicalY(GET_Y_LPARAM(lp));
-                setKnob(picked,grabPosition+(grabY-y+(x-grabX)*.55f)/150.f);
+                const auto position=picked.fader ? picked.faderPositionAt(y) :
+                    grabPosition+(grabY-y+(x-grabX)*.55f)/150.f;
+                setControl(picked,position);
             }
             return 0;
         case WM_LBUTTONDBLCLK: {
             const POINT pt{logicalX(GET_X_LPARAM(lp)),logicalY(GET_Y_LPARAM(lp))};
             const auto hit=std::find_if(hits.rbegin(),hits.rend(),[&](const Hit& h){return PtInRect(&h.rect,pt);});
-            if (hit!=hits.rend() && hit->knob) resetKnob(*hit);
+            if (hit!=hits.rend() && hit->adjustable) resetControl(*hit);
             else return message(WM_LBUTTONDOWN,wp,lp);
             return 0;
         }
@@ -82,8 +101,8 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd,&p);
             const POINT logical{logicalX(p.x),logicalY(p.y)};
-            for (const auto& h:hits) if (h.knob && PtInRect(&h.rect,logical)) {
-                setKnob(h,0,GET_WHEEL_DELTA_WPARAM(wp)>0?1:-1);
+            for (const auto& h:hits) if (h.adjustable && PtInRect(&h.rect,logical)) {
+                setControl(h,0,GET_WHEEL_DELTA_WPARAM(wp)>0?1:-1);
                 break;
             }
             return 0;
@@ -96,10 +115,12 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
                 const int index=selected==hits.end() ? (change<0?0:-1) : static_cast<int>(selected-hits.begin());
                 focused=hits[(index+change+n)%n].id;
                 InvalidateRect(hwnd,nullptr,FALSE);
-            } else if ((wp==VK_SPACE || wp==VK_RETURN) && selected!=hits.end() && !selected->knob) dispatch(focused);
-            else if ((wp==VK_LEFT || wp==VK_RIGHT || wp==VK_UP || wp==VK_DOWN) && selected!=hits.end() && selected->knob)
-                setKnob(*selected,0,(wp==VK_LEFT || wp==VK_DOWN)?-1:1);
-            else if (wp==VK_HOME && selected!=hits.end() && selected->knob) resetKnob(*selected);
+            } else if ((wp==VK_SPACE || wp==VK_RETURN) && selected!=hits.end() && !selected->adjustable) dispatch(focused);
+            else if ((wp==VK_LEFT || wp==VK_RIGHT || wp==VK_UP || wp==VK_DOWN) && selected!=hits.end() && selected->adjustable)
+                setControl(*selected,0,(wp==VK_LEFT || wp==VK_DOWN)?-1:1);
+            else if ((wp==VK_HOME || wp==VK_END) && selected!=hits.end() && selected->fader)
+                setControl(*selected,wp==VK_END ? 1.f : 0.f);
+            else if (wp==VK_HOME && selected!=hits.end() && selected->adjustable) resetControl(*selected);
             else if (wp=='T' && !(GetKeyState(VK_CONTROL)&0x8000)) dispatch(cmdTap);
             else if (wp=='S' && (GetKeyState(VK_CONTROL)&0x8000)) savePreset();
             else if (wp=='O' && (GetKeyState(VK_CONTROL)&0x8000)) openPreset();
@@ -132,7 +153,7 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             else if (suffix==L".nam") try {
                 graph.install(index,Capture::load(filename,false));
                 graph.slot[index].enabled.store(true);
-                selection=index; view=3; dirty=true;
+                selectCapture(index); dirty=true;
                 flash(L"NAM capture loaded.");
             } catch(const std::exception& e) { flash(fromUtf8(e.what())); }
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -155,6 +176,8 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd,1);
+            KillTimer(hwnd,2);
+            KillTimer(hwnd,3);
             PostQuitMessage(0);
             return 0;
         default: return DefWindowProcW(hwnd,event,wp,lp);
@@ -171,6 +194,8 @@ LRESULT CALLBACK windowProc(HWND window,UINT m,WPARAM w,LPARAM l) {
     }
     return app ? app->message(m,w,l) : DefWindowProcW(window,m,w,l);
 }
+
+bool snapshot(App& app,const fs::path& path = {});
 
 // Render the native layout offscreen so the release can be checked without an audio device.
 bool checkUi(App& app) {
@@ -196,27 +221,87 @@ bool checkUi(App& app) {
     if (!app.graph.enabled(ReverbOn)) return false;
     app.midiMessage(packet(0xb1,21,0));
     if (app.graph.enabled(ReverbOn)) return false;
-    app.dispatch(cmdPanel+4);
-    if (app.view!=4) return false;
-    app.dispatch(cmdPanel+5);
+    const auto has=[&](int id) {
+        return std::any_of(app.hits.begin(),app.hits.end(),[&](const Hit& hit){return hit.id==id;});
+    };
+    if (!snapshot(app) || !has(cmdSelect+3) || !has(cmdSelect+ampSlot) ||
+        has(cmdSelect+slotCount) || !has(cmdLoad)) return false;
+    const auto open=[&](Effect effect) {
+        const int id=cmdEffect+static_cast<int>(effect);
+        if (!has(id)) return false;
+        app.dispatch(id);
+        return snapshot(app);
+    };
+    if (!open(Effect::Gate) || !has(cmdKnob+GateThreshold) || has(cmdKnob+CompSustain) ||
+        !has(cmdMidiLearn) || app.selectedMidiTarget()!=targetParam+GateOn) return false;
+    if (!open(Effect::Compressor) || !has(cmdKnob+CompSustain) || has(cmdKnob+GateThreshold)) return false;
+    app.dispatch(cmdParam+CompStyle);
+    if (!snapshot(app) || !has(cmdKnob+CompThreshold)) return false;
+    if (!open(Effect::Delay) || !has(cmdTap) || has(cmdKnob+DelayMix) || has(cmdKnob+ReverbDecay)) return false;
+    app.dispatch(cmdDetail);
+    if (!snapshot(app) || !has(cmdKnob+DelayFilter) || has(cmdTap)) return false;
+    if (!open(Effect::Reverb) || !has(cmdKnob+ReverbDecay) || has(cmdKnob+ReverbMix) ||
+        has(cmdKnob+DelayFilter)) return false;
+    app.dispatch(cmdParam+ReverbMode+100);
+    app.dispatch(cmdDetail);
     app.dispatch(cmdParam+ReverbSize);
     app.dispatch(cmdParam+ShimmerMode);
-    if (app.view!=5 || !app.graph.enabled(ReverbSize) || app.graph.get(ShimmerMode)!=2) return false;
-    app.dispatch(cmdPanel+1);
-    app.dispatch(cmdParam+GateOn);
-    app.dispatch(cmdParam+CompStyle);
-    app.dispatch(cmdPage);
-    if (app.view!=1 || app.page!=1 || !app.graph.enabled(GateOn) || app.graph.enabled(CompStyle)) return false;
+    if (!snapshot(app) || !has(cmdKnob+ShimmerPitch2) || !app.graph.enabled(ReverbSize) ||
+        app.graph.get(ShimmerMode)!=2) return false;
+    const auto hasOnlyFader=[&](Parameter parameter) {
+        const Hit* fader=nullptr;
+        for (const auto& hit:app.hits) if (hit.adjustable) {
+            if (fader || !hit.fader || hit.id!=cmdKnob+parameter) return false;
+            fader=&hit;
+        }
+        if (!fader || has(cmdMidiLearn)) return false;
+        const auto screen=app.screenRect(fader->rect);
+        const int x=(screen.left+screen.right)/2;
+        app.message(WM_LBUTTONDOWN,0,MAKELPARAM(x,screen.bottom-2));
+        app.message(WM_LBUTTONUP,0,MAKELPARAM(x,screen.bottom-2));
+        if (app.graph.get(parameter)!=parameters[parameter].minimum) return false;
+        app.message(WM_KEYDOWN,VK_END,0);
+        return app.graph.get(parameter)==parameters[parameter].maximum;
+    };
+    if (!open(Effect::DelayReturn) || !hasOnlyFader(DelayMix) || app.graph.get(ReverbMix)!=28) return false;
+    if (!open(Effect::ReverbReturn) || !hasOnlyFader(ReverbMix) || app.graph.get(DelayMix)!=100) return false;
+    if (!open(Effect::Input) || !hasOnlyFader(InputLevelDb) || app.graph.get(OutputLevelDb)!=0) return false;
+    if (!open(Effect::Output) || !hasOnlyFader(OutputLevelDb) || app.graph.get(InputLevelDb)!=6) return false;
+    if (!open(Effect::Volume) || !has(cmdMidiLearn) || app.selectedMidiTarget()!=targetParam+VolumeOn) return false;
+
+    wchar_t tempDirectory[MAX_PATH]{}, tempSettings[MAX_PATH]{};
+    const DWORD tempLength=GetTempPathW(MAX_PATH,tempDirectory);
+    if (!tempLength || tempLength>=MAX_PATH || !GetTempFileNameW(tempDirectory,L"mme",0,tempSettings)) return false;
+    const auto oldSettings=app.settingsPath;
+    app.settingsPath=tempSettings;
+    app.learning=app.selectedMidiTarget();
+    app.momentary=false;
+    app.midiMessage(packet(0xb2,33,0));
+    const bool ignoredRelease=app.learning==targetParam+VolumeOn;
+    app.midiMessage(packet(0xb2,33,127));
+    app.settingsPath=oldSettings;
+    DeleteFileW(tempSettings);
+    if (!ignoredRelease || app.learning) return false;
+    app.midiMessage(packet(0xb2,33,0));
+    app.midiMessage(packet(0xb2,33,127));
+    if (app.graph.enabled(VolumeOn) || app.graph.get(Volume)!=100) return false;
+    app.midiMessage(packet(0xb2,33,0));
+    app.midiMessage(packet(0xb2,33,127));
+    if (!app.graph.enabled(VolumeOn)) return false;
+
+    app.dispatch(cmdEffectOn+static_cast<int>(Effect::Gate));
+    if (!app.graph.enabled(GateOn) || app.effect!=Effect::Gate || app.controlPage!=ControlPage::Controls) return false;
     app.dispatch(cmdSelect+2);
-    app.dispatch(cmdDriveCuts);
-    if (app.view!=6 || app.cutSelection!=2) return false;
+    app.dispatch(cmdCuts);
+    if (app.controlPage!=ControlPage::Cuts || app.selectedCutTarget()!=2 ||
+        !snapshot(app) || !has(cmdCutLow) || has(cmdKnob+GateThreshold)) return false;
     app.dispatch(cmdCutLowPlace);
     const Hit low{{},cmdCutLow,float(lowCutMin),float(lowCutMax),1,true,true};
-    app.setKnob(low,.70f);
+    app.setControl(low,.70f);
     if (app.graph.cuts(2).low<400 || !app.graph.cuts(2).lowAfter) return false;
-    app.resetKnob(low);
+    app.resetControl(low);
     const Hit treble{{},cmdKnob+AmpTreble,-12,12,.5f,true,false};
-    app.setKnob(treble,.75f);
+    app.setControl(treble,.75f);
     return app.graph.cuts(2).low==0 && app.graph.get(AmpTreble)==6.f;
 }
 bool snapshot(App& app,const fs::path& path) {
@@ -245,14 +330,18 @@ bool snapshot(App& app,const fs::path& path) {
     head.bfType=0x4d42;
     head.bfOffBits=sizeof(head)+sizeof(info.bmiHeader);
     head.bfSize=head.bfOffBits+width*height*4;
-    std::ofstream out(path,std::ios::binary);
-    out.write(reinterpret_cast<const char*>(&head),sizeof(head));
-    out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(info.bmiHeader));
-    out.write(static_cast<const char*>(data),width*height*4);
-    out.close();
+    bool written=true;
+    if (!path.empty()) {
+        std::ofstream out(path,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&head),sizeof(head));
+        out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(info.bmiHeader));
+        out.write(static_cast<const char*>(data),width*height*4);
+        out.close();
+        written=static_cast<bool>(out);
+    }
     SelectObject(target,old);
     DeleteObject(bitmap); DeleteDC(target);
-    return static_cast<bool>(out);
+    return written;
 }
 } // namespace
 } // namespace pb
@@ -302,6 +391,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
             DragAcceptFiles(wnd,TRUE);
             app.initial();
             SetTimer(wnd,1,350,nullptr);
+            SetTimer(wnd,2,100,nullptr);
             ShowWindow(wnd,show);
             UpdateWindow(wnd);
             MSG msg{};

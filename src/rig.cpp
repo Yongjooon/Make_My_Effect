@@ -15,10 +15,10 @@ const std::array<ParameterSpec, ParameterCount> parameters{{
     {L"Chorus", L"", 0, 0, 1, 1}, {L"Rate", L"Hz", .55f, .1f, 4, .05f},
     {L"Depth", L"ms", 2, .3f, 5, .1f}, {L"Mix", L"%", 22, 0, 100, 1},
     {L"Delay", L"", 0, 0, 1, 1}, {L"Tempo", L"BPM", 120, 40, 240, 1}, {L"Division", L"", 2, 0, 3, 1},
-    {L"Mix", L"%", 25, 0, 100, 1}, {L"Feedback", L"%", 45, 0, 93, 1}, {L"Repeat limit", L"", 8, 1, 12, 1},
+    {L"Wet Mix", L"%", 25, 0, 100, 1}, {L"Feedback", L"%", 45, 0, 93, 1}, {L"Repeat limit", L"", 8, 1, 12, 1},
     {L"Reverb", L"", 0, 0, 1, 1}, {L"Mode", L"", 0, 0, 1, 1}, {L"Decay", L"s", 3.2f, .35f, 16, .05f},
-    {L"Tone", L"%", 50, 0, 100, 1}, {L"Mix", L"%", 28, 0, 100, 1}, {L"Feed delay", L"", 0, 0, 1, 1},
-    {L"Main", L"dB", 0, -24, 6, .5f}, {L"Master", L"dB", -8, -40, 6, .5f},
+    {L"Tone", L"%", 50, 0, 100, 1}, {L"Wet Mix", L"%", 28, 0, 100, 1}, {L"Legacy reverb feed", L"", 1, 0, 1, 1},
+    {L"Legacy main gain", L"dB", 0, -24, 6, .5f}, {L"Legacy output gain", L"dB", 0, -40, 6, .5f},
     {L"Hold", L"ms", 35, 0, 200, 5},
     {L"Style", L"", 1, 0, 1, 1}, {L"Sustain", L"%", 50, 0, 100, 1},
     {L"Attack", L"%", 42, 0, 100, 1}, {L"Level", L"dB", 0, -18, 12, .5f},
@@ -31,6 +31,8 @@ const std::array<ParameterSpec, ParameterCount> parameters{{
     {L"Source", L"", 1, 0, 2, 1},
     {L"Bass", L"dB", 0, -12, 12, .5f}, {L"Middle", L"dB", 0, -12, 12, .5f},
     {L"Treble", L"dB", 0, -12, 12, .5f},
+    {L"Input Level", L"dB", 0, muteLevelDb, 6, .5f}, {L"Output Level", L"dB", 0, muteLevelDb, 6, .5f},
+    {L"Volume pedal", L"", 1, 0, 1, 1},
 }};
 
 namespace {
@@ -40,6 +42,7 @@ constexpr float bypassStep = 1.0f / 240;
 constexpr float divisions[]{.5f, .75f, 1.0f, 1.5f};
 
 float db(float value) noexcept { return std::exp2(value * .1660964047f); }
+float levelGain(float value) noexcept { return value<=muteLevelDb ? 0.f : db(value); }
 float lerp(float a, float b, float mix) noexcept { return a + mix * (b - a); }
 float clean(float x) noexcept { return std::isfinite(x) ? std::clamp(x, -32.0f, 32.0f) : 0.0f; }
 float follow(float timeMs) noexcept { return 1.0f - std::exp(-1000.0f / (rate * timeMs)); }
@@ -85,9 +88,10 @@ struct AllPass {
 struct DigitalDelay {
     Ring<1 << 21> ring;
     AllPass smear1{113}, smear2{293};
-    int current = rate / 2, previous = rate / 2, tail = 0;
-    float transition = 1, wet = 0, feed = 0, phase = 0;
+    int current = rate / 2, previous = rate / 2, tail = 0, tailFrames = 0;
+    float transition = 1, feed = 0, phase = 0;
     float modDepth = 0, modRate = 0, dirt = 0, scatter = 0, filter = 0, cachedColor = -1;
+    float toneMix = 0, dirtDrive = 1, dirtLevel = 1;
     std::array<float, 12> gains{}, low{}, high{}, lp{}, hp{};
     float gainFeedback=-1.f;
     int gainCount=0;
@@ -99,7 +103,7 @@ struct DigitalDelay {
         low.fill(0);
         high.fill(0);
         tail = 0;
-        phase = feed = wet = 0;
+        phase = feed = 0;
         transition = 1;
     }
 
@@ -110,8 +114,12 @@ struct DigitalDelay {
             current = samples;
             transition = 0;
         }
+        tailFrames = std::max(current, previous) * count + rate / 12;
         filter = color * .01f;
+        toneMix = std::min(1.f, 3.f * filter);
         dirt = grit * .01f;
+        dirtDrive = 1.f + 6.f * dirt;
+        dirtLevel = 1.f + 1.8f * dirt;
         scatter = smear * .01f;
         modRate = hz / rate;
         modDepth = depth * .01f * (rate * .004f);
@@ -140,11 +148,10 @@ struct DigitalDelay {
         }
     }
 
-    float tick(float input, bool on, int count, float mix) noexcept {
+    float tick(float input, bool on, int count) noexcept {
         if (!on && tail == 0) return 0;
-        if (on) tail = std::max(current, previous) * count + rate / 12;
+        if (on) tail = tailFrames;
         else if (--tail == 0) { reset(); return 0; }
-        wet = lerp(wet, mix, gainSmoothing);
         feed = ramp(feed, on ? 1.f : 0.f, bypassStep);
         float sway = 0;
         if (modDepth > 0) {
@@ -166,13 +173,13 @@ struct DigitalDelay {
             if (filter > 0) {
                 low[i] += lp[i] * (tap - low[i]);
                 high[i] += hp[i] * (low[i] - high[i]);
-                tap = lerp(tap, low[i] - high[i], std::min(1.f, 3.f * filter));
+                tap = lerp(tap, low[i] - high[i], toneMix);
             }
             const float repeat = gains[i] * tap;
             if (dirt > 0) {
-                const float drive = 1.f + 6.f * dirt;
-                const float saturated = repeat * drive / (1.f + std::abs(repeat * drive));
-                echo += lerp(repeat, saturated, dirt) / (1.f + 1.8f * dirt);
+                const float driven = repeat * dirtDrive;
+                const float saturated = driven / (1.f + std::abs(driven));
+                echo += lerp(repeat, saturated, dirt) / dirtLevel;
             } else echo += repeat;
         }
         if (fading) transition = std::min(1.f, transition + 1.f / 1440);
@@ -181,7 +188,7 @@ struct DigitalDelay {
             const float soft = smear2.tick(smear1.tick(echo));
             echo = lerp(echo, soft, .75f * scatter);
         }
-        return echo * wet;
+        return echo;
     }
 };
 
@@ -229,7 +236,7 @@ struct Hall {
     std::array<float, 8> low{}, feedback{};
     AllPass early1{157}, early2{271}, early3{421};
     PitchVoice pitch1, pitch2;
-    float wet = 0, feed = 0, shimmerMix = 0, phase = 0, space = 0, pre = 0;
+    float feed = 0, shimmerMix = 0, phase = 0, space = 0, pre = 0;
     float size = 0, delay = 0, damping = .3f, modulation = 0, amount = .5f;
     float cachedDecay = -1, cachedTone = -1, cachedSize = -1;
     bool inputPitch = false, tankPitch = true;
@@ -272,11 +279,10 @@ struct Hall {
         pre = delay;
     }
 
-    float tick(float input, bool on, bool shimmer, float mix) noexcept {
+    float tick(float input, bool on, bool shimmer) noexcept {
         if (!on && tail == 0) return 0;
         if (on) tail = tailFrames;
         else if (--tail == 0) { clear(); return 0; }
-        wet = lerp(wet, mix, gainSmoothing);
         feed = ramp(feed, on ? 1.f : 0.f, bypassStep);
         shimmerMix = ramp(shimmerMix, shimmer ? amount : 0.f, 1.f / 1920);
         space = lerp(space, size, .0008f);
@@ -310,37 +316,41 @@ struct Hall {
             pitch2.reset();
         }
         // Orthogonal feedback spreads each reflection across the tank without boosting energy.
-        for (int stride = 1; stride < 8; stride *= 2) {
-            for (int base = 0; base < 8; base += 2 * stride) {
-                for (int i = base; i < base + stride; ++i) {
-                    const float a = y[i], b = y[i+stride];
-                    y[i] = a + b;
-                    y[i+stride] = a - b;
-                }
-            }
+        const auto butterfly=[&y](int i,int j) {
+            const float a=y[i], b=y[j];
+            y[i]=a+b;
+            y[j]=a-b;
+        };
+        for (int i=0;i<8;i+=2) butterfly(i,i+1);
+        for (int base=0;base<8;base+=4) {
+            butterfly(base,base+2);
+            butterfly(base+1,base+3);
         }
+        for (int i=0;i<4;++i) butterfly(i,i+4);
         const float regen = tankPitch ? shimmerMix : 0.f;
         const float injection = .20f * diffused + .058f * octaveWet;
         for (int i = 0; i < 8; ++i) {
             const float decay = feedback[i] * (1.f - .20f * regen);
             lines[i].push(.353553391f * decay * y[i] + signs[i] * injection);
         }
-        return (wetHall + .51f * octaveWet) * wet;
+        return wetHall + .51f * octaveWet;
     }
 };
 
 struct SlotAudio {
     Capture* previous = nullptr;
+    bool needsReset = false;
     float mix = 0, input = 1, output = 1, inDb = 0, outDb = 0, inTarget = 1, outTarget = 1;
 };
 
 struct BlockControls {
     uint64_t revision=UINT64_MAX;
     std::array<float,ParameterCount> p{};
-    bool gate=false, comp=false, chorus=false, delay=false, reverb=false, sustainMode=false;
+    bool gate=false, comp=false, chorus=false, delay=false, reverb=false, sustainMode=false, volumeOn=true;
     int holdFrames=0, repeats=0, delaySamples=0;
     float gateOpen=1, gateClosed=.71f, gateRelease=0, compAttack=0, compRelease=0;
-    float compThreshold=0, compSlope=0, makeup=1, boost=1, volume=1, main=1, master=1, chMix=0;
+    float compThreshold=0, compSlope=0, makeup=1, boost=1, volume=1, chMix=0, delayMix=0, reverbMix=0;
+    float inputLevel=1, outputLevel=1, chorusRate=0, chorusDepth=0;
 
     void refresh(const std::array<std::atomic<float>,ParameterCount>& values,uint64_t version) noexcept {
         if (revision==version) return;
@@ -366,10 +376,15 @@ struct BlockControls {
         makeup=comp ? db(sustainMode ? p[CompLevel]+1.f+13.f*sustain : p[CompMakeup]) : 1;
         boost=p[BoostOn]>=.5f ? db(p[BoostDb]) : 1;
         // Audio taper, exact heel mute and unity at toe: about -21 dB at midpoint.
-        volume=std::expm1(p[Volume]*.04605170186f)/99.f;
-        main=db(p[MainDb]);
-        master=db(p[OutputDb]);
+        volumeOn=p[VolumeOn]>=.5f;
+        volume=volumeOn ? std::expm1(p[Volume]*.04605170186f)/99.f : 1.f;
+        inputLevel=levelGain(p[InputLevelDb]);
+        outputLevel=levelGain(p[OutputLevelDb]);
         chMix=chorus ? p[ChorusMix]*.01f : 0;
+        chorusRate=p[ChorusRate]/rate;
+        chorusDepth=p[ChorusDepth];
+        delayMix=p[DelayMix]*.01f;
+        reverbMix=p[ReverbMix]*.01f;
         repeats=static_cast<int>(p[DelayRepeats]);
         delaySamples=static_cast<int>(rate*60.f*divisions[static_cast<int>(p[DelayDivision])]/p[DelayBpm]);
     }
@@ -391,7 +406,8 @@ struct Graph::State {
     bool gateOpen = false;
     float compEnvelope = 0, compGain = 1, compTarget = 1, compBass = 0;
     unsigned compCounter = 0;
-    float boost = 1, volume = 1, main = 1, master = db(-8.0f), revSource = 0;
+    float boost = 1, volume = 1, delayReturn = 0, reverbReturn = 0;
+    float inputLevel = 1, outputLevel = 1;
 };
 
 void Readout::clear() noexcept {
@@ -406,12 +422,13 @@ Graph::Graph() : state(std::make_unique<State>()) {
 Graph::~Graph() = default;
 
 float Graph::get(Parameter p) const noexcept { return values[p].load(std::memory_order_relaxed); }
-void Graph::set(Parameter p, float value) noexcept {
-    const auto& spec = parameters[p];
-    if (!std::isfinite(value)) return;
+bool Graph::set(Parameter p, float value) noexcept {
+    if (!std::isfinite(value)) return false;
+    const auto& spec=parameters[p];
     const float adjusted=std::clamp(value,spec.minimum,spec.maximum);
-    if (values[p].exchange(adjusted,std::memory_order_relaxed)!=adjusted)
-        parameterVersion.fetch_add(1,std::memory_order_release);
+    if (values[p].exchange(adjusted,std::memory_order_relaxed)==adjusted) return false;
+    parameterVersion.fetch_add(1,std::memory_order_release);
+    return true;
 }
 
 CutSetting Graph::cuts(int target) const noexcept {
@@ -474,10 +491,14 @@ void Graph::resetAudio() noexcept {
     s.ampTone = {};
     s.chorus.reset(); s.chorusWet = 0; s.chorusPhase = 0;
     s.delay.reset();
-    s.reverb.clear(); s.reverb.tail = 0; s.reverb.feed = 0; s.reverb.wet = 0; s.reverb.shimmerMix = 0;
+    s.reverb.clear(); s.reverb.tail = 0; s.reverb.feed = 0; s.reverb.shimmerMix = 0;
     s.gateEnvelope = s.compEnvelope = s.compBass = 0;
     s.gateHold = 0; s.gateOpen = false; s.gateGain = s.compGain = s.compTarget = 1;
-    s.boost = 1; s.volume = 1; s.main = 1; s.master = db(get(OutputDb)); s.revSource = 0;
+    s.boost = 1; s.volume = 1;
+    s.delayReturn = get(DelayMix)*.01f;
+    s.reverbReturn = get(ReverbMix)*.01f;
+    s.inputLevel = levelGain(get(InputLevelDb));
+    s.outputLevel = levelGain(get(OutputLevelDb));
     collect(true);
 }
 
@@ -493,7 +514,9 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
     const float gateOpen=controls.gateOpen, gateClosed=controls.gateClosed, gateRelease=controls.gateRelease;
     const float compAttack=controls.compAttack, compRelease=controls.compRelease;
     const float compThreshold=controls.compThreshold, compSlope=controls.compSlope, makeup=controls.makeup;
-    const float boost=controls.boost, volume=controls.volume, main=controls.main, master=controls.master, chMix=controls.chMix;
+    const float boost=controls.boost, volume=controls.volume, chMix=controls.chMix;
+    const float delayMix=controls.delayMix, reverbMix=controls.reverbMix;
+    const float inputLevel=controls.inputLevel, outputLevel=controls.outputLevel;
     if (delay || s.delay.tail)
         s.delay.prepare(delay, repeats, delaySamples, p[DelayFeedback] * .01f, p[DelayFilter],
                         p[DelayGrit], p[DelaySmear], p[DelayModRate], p[DelayModDepth]);
@@ -525,7 +548,7 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
     eq[CutsGate].configure(cuts(CutsGate),gate);
     eq[CutsCompressor].configure(cuts(CutsCompressor),comp);
     eq[CutsBoost].configure(cuts(CutsBoost),p[BoostOn]>=.5f);
-    eq[CutsVolume].configure(cuts(CutsVolume),true);
+    eq[CutsVolume].configure(cuts(CutsVolume),controls.volumeOn);
     eq[CutsChorus].configure(cuts(CutsChorus),chorus);
     eq[CutsDelay].configure(cuts(CutsDelay),delay || s.delay.tail>0);
     eq[CutsReverb].configure(cuts(CutsReverb),reverb || s.reverb.tail>0);
@@ -545,9 +568,10 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
         std::array<float, sliceSize> signal, trimmed, modeled;
         for (int j = 0; j < n; ++j) {
             float x = clean(input[offset + j]);
-            const float inputLevel=std::abs(x);
-            inPeak=std::max(inPeak,inputLevel);
-            clippedInput+=inputLevel>=.999f;
+            clippedInput+=std::abs(x)>=.999f;
+            if (s.inputLevel!=inputLevel) s.inputLevel=ramp(s.inputLevel,inputLevel,bypassStep);
+            x*=s.inputLevel;
+            inPeak=std::max(inPeak,std::abs(x));
             if (pre[CutsGate]) x=eq[CutsGate].pre(x);
             if (gate) {
                 const float level = std::abs(x);
@@ -587,21 +611,27 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
             auto* model = models[i];
             if (st.previous != model) {
                 st.previous = model;
+                st.needsReset = false; // The loader and resetAudio prewarm new histories off the callback.
                 st.mix = 0; st.input = inTrim[i]; st.output = outTrim[i];
             }
             if (!model || (!on[i] && st.mix <= 0)) continue;
-            if (on[i] && st.mix <= 0) model->reset();
+            if (on[i] && st.mix <= 0 && st.needsReset) model->reset();
+            st.needsReset = true;
+            const float mixTarget=on[i] ? 1.f : 0.f;
+            const bool fading=st.mix!=mixTarget;
             const bool drive=i<driveCount;
             const bool drivePre=drive && pre[i], drivePost=drive && post[i];
+            const bool smoothingInput=lerp(st.input,inTrim[i],gainSmoothing)!=st.input;
+            const bool smoothingOutput=lerp(st.output,outTrim[i],gainSmoothing)!=st.output;
             for (int j = 0; j < n; ++j) {
-                st.input = lerp(st.input, inTrim[i], gainSmoothing);
+                if (smoothingInput) st.input=lerp(st.input,inTrim[i],gainSmoothing);
                 const float sent=drivePre ? eq[i].pre(signal[j]) : signal[j];
                 trimmed[j] = sent * st.input;
             }
             model->process(trimmed.data(), modeled.data(), n);
             for (int j = 0; j < n; ++j) {
-                st.mix = ramp(st.mix, on[i] ? 1.f : 0.f, bypassStep);
-                st.output = lerp(st.output, outTrim[i], gainSmoothing);
+                if (fading) st.mix=ramp(st.mix,mixTarget,bypassStep);
+                if (smoothingOutput) st.output=lerp(st.output,outTrim[i],gainSmoothing);
                 float x=clean(modeled[j]);
                 if (drivePost) x=eq[i].post(x);
                 if (!drive && ampEqActive) x=s.ampTone.tick(x);
@@ -621,26 +651,27 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
             if (pre[CutsChorus]) x=eq[CutsChorus].pre(x);
             if (chorus || s.chorusWet > .0001f) {
                 s.chorusWet = lerp(s.chorusWet, chMix, gainSmoothing);
-                s.chorusPhase += p[ChorusRate] / rate;
+                s.chorusPhase += controls.chorusRate;
                 if (s.chorusPhase >= 1) s.chorusPhase -= 1;
                 const float triangle = 1.f - 4.f * std::abs(s.chorusPhase - .5f);
-                const float tap = (13.f + p[ChorusDepth] * triangle) * (rate / 1000.f);
+                const float tap = (13.f + controls.chorusDepth * triangle) * (rate / 1000.f);
                 const float delayed = s.chorus.read(tap);
                 s.chorus.push(x);
                 x = lerp(x, delayed, s.chorusWet * .65f);
             } else s.chorus.reset();
             if (post[CutsChorus]) x=eq[CutsChorus].post(x);
             const float delaySend=pre[CutsDelay] ? eq[CutsDelay].pre(x) : x;
-            float echo=s.delay.tick(delaySend,delay,repeats,p[DelayMix]*.01f);
-            if (post[CutsDelay]) echo=eq[CutsDelay].post(echo);
-            s.revSource = lerp(s.revSource, p[ReverbFromDelay], gainSmoothing);
-            float reverbSend=x+echo*s.revSource;
-            if (pre[CutsReverb]) reverbSend=eq[CutsReverb].pre(reverbSend);
-            float wet=s.reverb.tick(reverbSend,reverb,p[ReverbMode]>=.5f,p[ReverbMix]*.01f);
-            if (post[CutsReverb]) wet=eq[CutsReverb].post(wet);
-            s.main = lerp(s.main, main, gainSmoothing);
-            s.master = lerp(s.master, master, gainSmoothing);
-            const float sample = clean(((x + echo) * s.main + wet) * s.master);
+            float delayWet=s.delay.tick(delaySend,delay,repeats);
+            if (post[CutsDelay]) delayWet=eq[CutsDelay].post(delayWet);
+            s.delayReturn=ramp(s.delayReturn,delayMix,bypassStep);
+            const float postDelay=x+delayWet*s.delayReturn;
+
+            const float reverbSend=pre[CutsReverb] ? eq[CutsReverb].pre(postDelay) : postDelay;
+            float reverbWet=s.reverb.tick(reverbSend,reverb,p[ReverbMode]>=.5f);
+            if (post[CutsReverb]) reverbWet=eq[CutsReverb].post(reverbWet);
+            s.reverbReturn=ramp(s.reverbReturn,reverbMix,bypassStep);
+            if (s.outputLevel!=outputLevel) s.outputLevel=ramp(s.outputLevel,outputLevel,bypassStep);
+            const float sample = clean((postDelay+reverbWet*s.reverbReturn)*s.outputLevel);
             outPeak = std::max(outPeak, std::abs(sample));
             if (std::abs(sample) > 1.f) ++clipped;
             output[offset + j] = std::clamp(sample, -1.f, 1.f);

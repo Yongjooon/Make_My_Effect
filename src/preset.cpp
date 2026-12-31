@@ -8,6 +8,8 @@
 namespace pb {
 namespace {
 using Json = nlohmann::json;
+// Version 1 files reserve six drive positions before the amp and conventional effect cuts.
+constexpr int storedAmpSlot = 6;
 Json readJson(const fs::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input || input.tellg() < 1 || input.tellg() > 1024 * 1024)
@@ -92,15 +94,25 @@ RigPreset RigPreset::read(const fs::path& path) {
     }
     const auto& s = data.at("slots");
     if (!s.is_array()) throw std::runtime_error("Invalid model list.");
-    for (int i = 0; i < slotCount && static_cast<size_t>(i) < s.size(); ++i) {
-        const auto& item = s.at(i);
+    for (int i = driveCount; i < storedAmpSlot && static_cast<size_t>(i) < s.size(); ++i) {
+        const auto& retired = s.at(i);
+        const auto file = retired.is_object() ? retired.find("file") : retired.end();
+        if (file != retired.end() && file->is_string() && !file->get_ref<const std::string&>().empty())
+            preset.hasRetiredDrives = true;
+    }
+    for (int i = 0; i < slotCount; ++i) {
+        const auto entry = static_cast<size_t>(i == ampSlot ? storedAmpSlot : i);
+        if (entry >= s.size()) break;
+        const auto& item = s.at(entry);
         preset.slot[i] = {capturePath(path, item.value("file", "")), item.value("enabled", false),
                           item.value("full", false), item.value("input", 0.f), item.value("output", 0.f)};
     }
     if (const auto cuts=data.find("cuts"); cuts!=data.end()) {
         if (!cuts->is_array()) throw std::runtime_error("Invalid effect filter list.");
-        for (int i=0;i<CutTargetCount && static_cast<size_t>(i)<cuts->size();++i) {
-            const auto& entry=cuts->at(i);
+        for (int i = 0; i < CutTargetCount; ++i) {
+            const auto index = static_cast<size_t>(i < CutsGate ? i : i + storedAmpSlot - CutsGate);
+            if (index >= cuts->size()) break;
+            const auto& entry=cuts->at(index);
             preset.cut[i]={entry.value("low_hz",0),entry.value("high_hz",0),
                            entry.value("low_after",false),entry.value("high_after",true)};
         }
@@ -109,13 +121,21 @@ RigPreset RigPreset::read(const fs::path& path) {
 }
 void RigPreset::write(const fs::path& path) const {
     Json slots = Json::array();
-    for (const auto& item : slot)
+    for (int i = 0; i < slotCount; ++i) {
+        if (i == ampSlot)
+            while (slots.size() < storedAmpSlot) slots.push_back(Json::object());
+        const auto& item = slot[i];
         slots.push_back({{"file",storedPath(path,item.file)}, {"enabled",item.enabled}, {"full",item.full},
                          {"input",item.input},{"output",item.output}});
+    }
     Json cuts=Json::array();
-    for (const auto& item:cut)
+    for (int i = 0; i < CutTargetCount; ++i) {
+        if (i == CutsGate)
+            while (cuts.size() < storedAmpSlot) cuts.push_back(Json::object());
+        const auto& item = cut[i];
         cuts.push_back({{"low_hz",item.low},{"high_hz",item.high},
                         {"low_after",item.lowAfter},{"high_after",item.highAfter}});
+    }
     writeJson(path, {{"format","MakeMyEffect preset"},{"version",1},{"slots",slots},
                      {"parameters",parameter},{"cuts",cuts}});
 }
