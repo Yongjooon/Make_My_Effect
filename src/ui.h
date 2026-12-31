@@ -23,7 +23,7 @@ enum class Effect { Capture, Gate, Compressor, Boost, Volume, Chorus, Delay, Rev
 enum class ControlPage { Controls, Detail, Cuts };
 
 constexpr RECT inputMeterArea{24,125,96,620}, outputMeterArea{1084,125,1156,620};
-constexpr RECT statusArea{0,630,canvasW,canvasH};
+constexpr RECT dspUsageArea{1047,14,1156,49}, statusArea{0,630,canvasW,canvasH};
 
 struct Hit {
     RECT rect{};
@@ -83,6 +83,7 @@ struct App {
     void knob(int x,int y,int width,int id,const std::wstring& title,float low,float high,
               float step,const std::wstring& valueText,bool logHz=false);
     void parameterKnob(int x,int y,int width,Parameter p);
+    void drawDspUsage();
     void drawStatus();
     void drawMeter(RECT area, bool input);
     void drawSlot(int index, int x, int y, int width);

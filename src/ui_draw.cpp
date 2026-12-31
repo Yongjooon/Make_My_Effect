@@ -450,6 +450,14 @@ void App::drawMeter(RECT area,bool input) {
     if (flagged) label(rect(x,577,72,24),input ? L"PEAK" : L"CLIP",small,warning,DT_CENTER);
 }
 
+void App::drawDspUsage() {
+    const bool active=audio.running() && !probing;
+    const int usage=active ? graph.meter.useTenthPercent.load(std::memory_order_relaxed) : 0;
+    const std::wstring text=active ? L"DSP "+decimal(usage*.1f,1)+L"%" : L"DSP —";
+    box(dspUsageArea,panel);
+    label(dspUsageArea,text,bold,usage>=1000 ? warning : active ? textMain : muted,DT_CENTER);
+}
+
 void App::drawStatus() {
     fill(rect(0,630,canvasW,60),background);
     line(24,631,1156,631);
@@ -483,9 +491,10 @@ void App::paint(HDC target,RECT dirtyArea) {
         imageSize={client.right,client.bottom};
         dirtyArea=client;
     }
-    const auto header=screenRect({0,0,canvasW,112});
+    const auto header=screenRect({0,0,dspUsageArea.left,59});
+    const auto presetRow=screenRect({0,59,canvasW,112});
     const auto center=screenRect({97,112,1083,statusArea.top});
-    if (newCanvas || RectVisible(target,&header) || RectVisible(target,&center)) {
+    if (newCanvas || RectVisible(target,&header) || RectVisible(target,&presetRow) || RectVisible(target,&center)) {
         hits.clear();
         HBRUSH brush=CreateSolidBrush(background);
         FillRect(canvas,&client,brush);
@@ -493,9 +502,9 @@ void App::paint(HDC target,RECT dirtyArea) {
         label(rect(24,12,480,40),L"Make My Effect",heading);
         const std::wstring rateLabel=probing ? L"ASIO  ·  Round-trip test" :
             audio.running() ? L"ASIO  ·  48 kHz / " + std::to_wstring(audio.frames()) : L"48 kHz  ·  Audio stopped";
-        label(rect(539,13,271,38),rateLabel,small,muted,DT_RIGHT);
-        button(rect(824,14,102,35),cmdStart,probing ? L"Stop Test" : audio.running() ? L"Stop Audio" : L"Start Audio");
-        button(rect(935,14,221,35),cmdSettings,L"Settings");
+        label(rect(520,13,274,38),rateLabel,small,muted,DT_RIGHT);
+        button(rect(806,14,102,35),cmdStart,probing ? L"Stop Test" : audio.running() ? L"Stop Audio" : L"Start Audio");
+        button(rect(919,14,116,35),cmdSettings,L"Settings");
         line(24,59,1156,59);
         label(rect(24,74,536,36),presetPath.empty() ? L"Untitled rig" :
               presetPath.stem().wstring() + (dirty ? L" *" : L""),bold);
@@ -505,7 +514,8 @@ void App::paint(HDC target,RECT dirtyArea) {
         drawControlPanel();
     }
     const auto inputBounds=screenRect(inputMeterArea), outputBounds=screenRect(outputMeterArea);
-    const auto statusBounds=screenRect(statusArea);
+    const auto dspBounds=screenRect(dspUsageArea), statusBounds=screenRect(statusArea);
+    if (newCanvas || RectVisible(target,&dspBounds)) drawDspUsage();
     if (newCanvas || RectVisible(target,&inputBounds)) drawMeter(inputMeterArea,true);
     if (newCanvas || RectVisible(target,&outputBounds)) drawMeter(outputMeterArea,false);
     if (newCanvas || RectVisible(target,&statusBounds)) drawStatus();

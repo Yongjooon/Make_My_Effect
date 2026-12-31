@@ -36,8 +36,10 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
                 const bool active=audio.running() && !probing;
                 if (active || metersRunning) {
                     const auto input=screenRect(inputMeterArea), output=screenRect(outputMeterArea);
+                    const auto dsp=screenRect(dspUsageArea);
                     InvalidateRect(hwnd,&input,FALSE);
                     InvalidateRect(hwnd,&output,FALSE);
+                    InvalidateRect(hwnd,&dsp,FALSE);
                 }
                 metersRunning=active;
             } else {

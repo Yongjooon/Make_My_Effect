@@ -177,7 +177,7 @@ void App::chooseSettings() {
          std::any_of(settings.programPaths.begin(),settings.programPaths.end(),[](const auto& entry){return !entry.empty();}));
     submenu(menu,midiSetup,L"MIDI Setup");
 
-    const auto location=screenRect({935,50,935,50});
+    const auto location=screenRect({919,50,919,50});
     const auto id=show(hwnd,menu,location.left,location.top);
     if (!id) return;
     if (id>=midiPortBase && id<=midiPortBase+portCount) {
