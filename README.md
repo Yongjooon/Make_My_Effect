@@ -1,2 +1,57 @@
 # Make_My_Effect
-Nam 캡쳐 기반 서비스에서 돌아가는 보드 만들기
+
+제작: **jooncode**
+
+서피스 프로 2에서 실시간으로 기타를 연주하기 위한 Windows x64 모노 페달보드입니다. UR22C의 Yamaha Steinberg USB ASIO 드라이버와 48 kHz로 동작합니다. 설치나 로그인 없이 모델을 로컬에서 엽니다.
+
+## 실행
+
+1. 프로젝트의 dist 폴더에서 MakeMyEffect.exe를 실행합니다. 다른 PC에는 dist/MakeMyEffect-win-x64.zip을 옮겨 쓰기 가능한 폴더에 압축을 풉니다. 그 PC에는 오디오 인터페이스에 맞는 64비트 ASIO 드라이버가 필요합니다.
+2. 기타를 UR22C Input 2에 연결하고 HI-Z를 켭니다. 인터페이스의 MIX 노브는 DAW 쪽으로 두면 앱에서 처리한 소리만 들립니다. GENOME이나 DAW가 인터페이스를 점유 중이면 먼저 닫습니다.
+3. NAM Amp 카드를 누른 뒤 Open .nam으로 앰프+캐비닛 캡처를 엽니다. Drive 1–3 카드는 페달 캡처용입니다. 오른쪽 Drives 버튼으로 Drive 4–6을 표시합니다. 두 페이지의 슬롯은 모두 같은 직렬 경로에 있으며 각 슬롯을 개별로 켭니다. 모델 파일은 카드에 끌어다 놓아도 됩니다.
+4. Audio Settings에서 Yamaha Steinberg USB ASIO, Input 2, Main Output 1을 선택합니다. Duplicate mono to를 Output 2로 두면 같은 모노 신호가 양쪽에서 들립니다. 256 samples에서 Start Audio를 누릅니다. 상단에는 드라이버가 실제로 연 버퍼가 표시됩니다.
+5. 앰프와 드라이브를 켠 뒤 Delay 및 Reverb를 켭니다. 음량이 과하면 Chorus & Levels의 Master를 낮춥니다. 입력/출력 피크와 버퍼 부하를 하단에서 봅니다.
+
+Tone3000 모델 파일은 패키지에 포함하지 않습니다. 가지고 있는 Super Reverb 파일을 앱에서 열면 그 파일에 들어 있는 A2 Lite가 선택됩니다. Lite와 Full이 둘 다 들어 있는 파일은 슬롯의 설정에서 전환할 수 있습니다. 표준 A2 Lite/Full WaveNet과 이들을 포함한 48 kHz SlimmableContainer를 지원합니다.
+
+## 신호 경로와 조작
+
+    입력 → 게이트 → 컴프레서 → NAM 드라이브 1–6 → NAM 앰프+캐비닛
+         → 클린 부스트 → 익스프레션 볼륨 → 모노 코러스
+                                       ├─ 메인: 원음 + 디지털 딜레이 ─ Main Level ─┐
+                                       └─ 리버브: Hall/Shimmer · Kill Dry ─ Mix ─┴─ Master
+
+- 드라이브 카드의 Input Trim/Output Trim은 캡처에 들어가는 레벨과 나오는 레벨입니다. NAM Amp 카드는 Gain, Bass, Middle, Treble, Volume 노브를 엽니다. Gain은 NAM 입력을 밀고, Bass/ Middle/ Treble은 캡처 뒤에서 각각 125 Hz, 750 Hz, 3.2 kHz를 기준으로 ±12 dB 조절합니다. Volume은 그 뒤의 레벨입니다. 캡처 파일은 실제 앰프의 특정 설정에서 만들어진 소리를 담고 있습니다.
+- 노브는 위아래로 드래그하거나 마우스 휠로 바꿉니다. Tab으로 선택한 뒤 방향키로 조절할 수 있고, 더블클릭이나 Home으로 기본값에 돌아갑니다.
+- Effect Cuts에서 드라이브 1–6, 게이트, 컴프레서, 부스트, 볼륨, 코러스, 딜레이, 리버브 중 하나를 선택합니다. Low Cut은 20–3,200 Hz, High Cut은 400–20,000 Hz 범위이며, 각각 Off와 Before/After를 선택합니다. 딜레이·리버브에서는 위치가 Send/Return으로 표시되며 효과음만 걸러집니다. 두 컷은 끈 상태로 시작하고 각 프리셋에 저장됩니다.
+- 디지털 딜레이의 Tap Tempo는 화면 버튼, 키보드 T, 또는 MIDI로 사용할 수 있습니다. 박자 버튼은 8분·점8분·4분·점4분을 순환합니다. Feedback은 반복음 감쇠, Repeat Limit은 반복 횟수 상한입니다. Character 화면은 TimeLine의 Digital 계열에서 참고한 반복음 Filter, Grit, Smear와 변조 속도·깊이를 제공합니다. 이 제어값은 반복음에 적용됩니다.
+- 리버브의 Mix는 Kill Dry 잔향 레벨입니다. Feed: Amp + Delay로 바꾸면 딜레이 반복음에도 리버브가 걸립니다. Space 화면에서는 BigSky의 Hall·Shimmer 계열을 참고한 Concert/Arena, Pre-delay, Mod를 조절합니다. Shimmer는 두 보이스의 피치, Amount, Input/Regenerate/Input + Regen을 선택합니다. 피치가 0이면 해당 보이스는 Off입니다. 딜레이와 리버브를 끄거나 볼륨을 내린 뒤 기존 잔향은 감쇠합니다.
+- Gate & Compressor에서 Threshold로 게이트가 열리는 지점을, Hold로 닫기 전 대기 시간을, Fade로 닫히는 속도를 조절합니다. 컴프레서의 Sustain 모드는 BOSS CS-2에서 참고한 Sustain, Attack, Level을 제공하며 Attack을 올리면 피킹 앞부분이 더 남습니다. Studio 모드에서는 문턱값·비율·어택·릴리스·메이크업을 직접 조절합니다.
+- Chorus & Levels에서 앰프 뒤 Boost를 0–18 dB 범위에서 0.5 dB 단위로 설정합니다. Volume은 MIDI 페달 위치를 로그 테이퍼로 적용하며, 절반에서 약 -21 dB, 뒤꿈치에서 무음, 끝까지 밟으면 0 dB입니다. 이전 프리셋도 읽을 수 있으며 기존 컴프 설정은 Studio 모드로 불러옵니다.
+- MIDI Learn의 MIDI input으로 컨트롤러를 선택합니다. Learn effect toggle은 일반 풋스위치, Learn momentary switch는 누르는 동안 작동하는 스위치입니다. Expression volume은 MIDI CC로 받고, 필요하면 heel과 toe를 따로 학습시킵니다. Preset을 저장한 뒤 Bind Program Change로 해당 파일을 프로그램 번호에 지정할 수 있습니다.
+- Save Preset은 모델 경로와 모든 조절값을 저장합니다. Open Preset으로 복원합니다. 프리셋과 하위 폴더에 모델을 같이 놓고 저장하면 그 안의 파일은 상대 경로로 기록됩니다. MIDI 바인딩과 드라이버 설정은 실행 파일 옆의 MakeMyEffect.settings.json에 저장합니다.
+
+## 서피스 테스트
+
+먼저 앰프 Lite 하나를 켜고 소리가 정상인지 확인합니다. 같은 256샘플 설정에서 드라이브 세 개, 컴프·게이트, 딜레이와 쉬머를 켜고 연주합니다. 그 상태로 페달을 조작하고 화면을 켜 둔 채 점검합니다. 안정적이면 128샘플도 비교합니다. ASIO 드라이버 설정 때문에 원하는 버퍼와 실제 버퍼가 다를 수 있으므로 화면 상단의 실제 값을 기준으로 봅니다.
+
+하단 Buffer는 최근 버퍼 처리율, Peak는 카운터를 초기화한 뒤의 최대값입니다. Overruns는 앱이 버퍼 시간 예산을 넘긴 횟수이고, Driver는 드라이버가 보고한 overload/resync 횟수입니다. ASIO reported는 드라이버가 보고한 입출력 지연 합계이며 별도로 잰 물리적 왕복 지연은 아닙니다. Audio Settings → Save performance report로 결과를 저장할 수 있습니다. 실제 끊김과 체감 지연은 연주하면서 판단합니다.
+
+MakeMyEffectCheck.exe는 오디오 인터페이스 없이 NAM과 이펙트의 처리 시간만 비교할 수 있습니다.
+
+    MakeMyEffectCheck.exe --benchmark "앰프.nam" "드라이브1.nam" "드라이브2.nam" "드라이브3.nam"
+    MakeMyEffectCheck.exe --self-test "앰프.nam" "검증용.myeffect"
+
+벤치마크에 드라이브 파일을 전달하지 않으면 앰프 파일로 독립 NAM 인스턴스를 여러 개 만들어 처리합니다. 이 결과에는 ASIO, USB 스케줄링, 기기 발열의 영향이 들어가지 않습니다.
+
+## 소스와 빌드
+
+Windows x64 MinGW-w64 GCC가 필요합니다. 저장소에서 아래처럼 빌드할 수 있습니다. CompilerBin을 생략하면 PATH의 gcc.exe와 g++.exe를 사용합니다.
+
+    powershell -NoProfile -File .\build.ps1 -CompilerBin C:\path\to\w64devkit\bin
+
+프로그램은 C++와 Win32/GDI로 작성했습니다. ASIO 콜백은 미리 할당한 메모리로 처리하며, NAM 모델을 읽는 작업은 UI 스레드에서 수행합니다. A2 엔진이 CPU에 맞는 x86 SIMD 구현을 선택합니다. 비활성 NAM과 꼬리가 끝난 공간계는 처리 비용을 줄이도록 건너뜁니다. ASIO 출력에는 별도 룩어헤드 버퍼를 추가하지 않습니다.
+
+이펙트 조작과 질감의 설계 참고 자료는 [BOSS CS-2 설명서](https://cdn.roland.com/assets/media/pdf/CS-2_OM.pdf), [Strymon TimeLine 설명서](https://www.strymon.net/manuals/TimeLine_UserManual_REVF.pdf), [Strymon BigSky 설명서](https://www.strymon.net/manuals/BigSky_UserManual_RevD.pdf)입니다. 오디오 처리는 이 프로젝트의 모노 DSP 구현입니다.
+
+프로젝트 코드 및 배포 실행 파일은 GPL-3.0-only로 제공합니다. ASIO SDK는 해당 SDK의 GPLv3 옵션을 사용합니다. TONE3000 NAM A2 Engine과 JSON 라이브러리의 저작권 및 라이선스는 third_party 폴더에 있습니다.

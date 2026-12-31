@@ -1,0 +1,4 @@
+/build/
+/dist/
+/MakeMyEffect.settings.json
+*.tmp

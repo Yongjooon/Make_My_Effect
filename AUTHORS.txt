@@ -1,0 +1,4 @@
+Make My Effect
+Created by jooncode.
+
+Third-party credits and licenses are listed in the source package under third_party/SOURCES.md.
