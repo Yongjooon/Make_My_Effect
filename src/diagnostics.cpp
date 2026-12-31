@@ -59,6 +59,47 @@ void checkCapture(const fs::path& model) {
     }
 }
 
+void checkProbeAndMeters() {
+    LatencyProbe probe;
+    constexpr int frames=64, lag=213;
+    std::array<float,frames> input{},output{};
+    std::vector<float> sent(LatencyProbe::captureFrames+frames);
+    probe.prepare();
+    float loudest=0;
+    for (int i=0;i<LatencyProbe::captureFrames;i+=frames) {
+        for (int j=0;j<frames;++j)
+            input[j]=i+j>=lag ? -.48f*sent[i+j-lag]+.0003f : .0003f;
+        probe.process(input.data(),output.data(),frames);
+        std::copy(output.begin(),output.end(),sent.begin()+i);
+        for (const float y:output) loudest=std::max(loudest,std::abs(y));
+    }
+    const auto measured=probe.result();
+    verify(measured.reliable && measured.detected==4 && measured.samples==lag && measured.spread==0 &&
+           std::abs(measured.milliseconds()-4.4375)<1.e-6,
+           "round-trip test measures a simulated attenuated, inverted loopback at the right sample");
+    input.fill(.90f);
+    probe.process(input.data(),output.data(),frames);
+    verify(loudest<=.0451f && std::all_of(output.begin(),output.end(),[](float y){return y==0;}),
+           "loopback test uses low-level pulses and never returns input to the output");
+
+    probe.prepare();
+    input.fill(.0008f);
+    for (int i=0;i<LatencyProbe::captureFrames;i+=frames)
+        probe.process(input.data(),output.data(),frames);
+    verify(!probe.result().reliable,"round-trip test rejects a missing return signal");
+
+    Graph rig;
+    input.fill(.9997f);
+    rig.process(input.data(),output.data(),frames);
+    verify(rig.meter.inputClips.load()==frames && rig.meter.clips.load()==0,
+           "input near full scale is counted independently from output clipping");
+    input.fill(.8f);
+    rig.set(OutputDb,6);
+    for (int i=0;i<24;++i) rig.process(input.data(),output.data(),frames);
+    verify(rig.meter.inputClips.load()==frames && rig.meter.clips.load()>0,
+           "a live gain change updates cached controls and only increments output clips");
+}
+
 void checkEffects() {
     constexpr int pulse=4096;
     std::vector<float> impulse(rate*3);
@@ -377,6 +418,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto amp=fs::absolute(argv[2]).lexically_normal();
         if (std::wstring(argv[1])==L"--self-test" && argc==4) {
             checkCapture(amp);
+            checkProbeAndMeters();
             checkEffects();
             checkCutsAndAmp(amp);
             checkPreset(amp,fs::absolute(argv[3]));

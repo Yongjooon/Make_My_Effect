@@ -89,6 +89,8 @@ struct DigitalDelay {
     float transition = 1, wet = 0, feed = 0, phase = 0;
     float modDepth = 0, modRate = 0, dirt = 0, scatter = 0, filter = 0, cachedColor = -1;
     std::array<float, 12> gains{}, low{}, high{}, lp{}, hp{};
+    float gainFeedback=-1.f;
+    int gainCount=0;
 
     void reset() noexcept {
         ring.reset();
@@ -113,10 +115,14 @@ struct DigitalDelay {
         scatter = smear * .01f;
         modRate = hz / rate;
         modDepth = depth * .01f * (rate * .004f);
-        float gain = 1;
-        for (int i = 0; i < count; ++i) {
-            gains[i] = gain;
-            gain *= feedback;
+        if (gainFeedback!=feedback || gainCount!=count) {
+            float gain = 1;
+            for (int i = 0; i < count; ++i) {
+                gains[i] = gain;
+                gain *= feedback;
+            }
+            gainFeedback=feedback;
+            gainCount=count;
         }
         if (filter != cachedColor) {
             if (cachedColor <= 0) { low.fill(0); high.fill(0); }
@@ -325,12 +331,54 @@ struct Hall {
 
 struct SlotAudio {
     Capture* previous = nullptr;
-    float mix = 0, input = 1, output = 1;
+    float mix = 0, input = 1, output = 1, inDb = 0, outDb = 0, inTarget = 1, outTarget = 1;
+};
+
+struct BlockControls {
+    uint64_t revision=UINT64_MAX;
+    std::array<float,ParameterCount> p{};
+    bool gate=false, comp=false, chorus=false, delay=false, reverb=false, sustainMode=false;
+    int holdFrames=0, repeats=0, delaySamples=0;
+    float gateOpen=1, gateClosed=.71f, gateRelease=0, compAttack=0, compRelease=0;
+    float compThreshold=0, compSlope=0, makeup=1, boost=1, volume=1, main=1, master=1, chMix=0;
+
+    void refresh(const std::array<std::atomic<float>,ParameterCount>& values,uint64_t version) noexcept {
+        if (revision==version) return;
+        revision=version;
+        for (int i=0;i<ParameterCount;++i) p[i]=values[i].load(std::memory_order_relaxed);
+        gate=p[GateOn]>=.5f;
+        comp=p[CompOn]>=.5f;
+        chorus=p[ChorusOn]>=.5f;
+        delay=p[DelayOn]>=.5f;
+        reverb=p[ReverbOn]>=.5f;
+        gateOpen=gate ? db(p[GateThreshold]) : 1.f;
+        gateClosed=gateOpen*.71f;
+        holdFrames=static_cast<int>(p[GateHold]*(rate*.001f));
+        // Fade represents a 20 dB gain transition, with a smooth remaining tail.
+        gateRelease=gate ? follow(p[GateRelease]/2.3025851f) : 0;
+        sustainMode=p[CompStyle]>=.5f;
+        const float sustain=p[CompSustain]*.01f;
+        const float pick=p[CompPickAttack]*.01f;
+        compAttack=comp ? follow(sustainMode ? 1.5f+38.f*pick*pick : p[CompAttack]) : 0;
+        compRelease=comp ? follow(sustainMode ? 85.f+255.f*sustain : p[CompRelease]) : 0;
+        compThreshold=sustainMode ? -13.f-32.f*sustain : p[CompThreshold];
+        compSlope=1.f-1.f/(sustainMode ? 2.f+5.f*sustain : p[CompRatio]);
+        makeup=comp ? db(sustainMode ? p[CompLevel]+1.f+13.f*sustain : p[CompMakeup]) : 1;
+        boost=p[BoostOn]>=.5f ? db(p[BoostDb]) : 1;
+        // Audio taper, exact heel mute and unity at toe: about -21 dB at midpoint.
+        volume=std::expm1(p[Volume]*.04605170186f)/99.f;
+        main=db(p[MainDb]);
+        master=db(p[OutputDb]);
+        chMix=chorus ? p[ChorusMix]*.01f : 0;
+        repeats=static_cast<int>(p[DelayRepeats]);
+        delaySamples=static_cast<int>(rate*60.f*divisions[static_cast<int>(p[DelayDivision])]/p[DelayBpm]);
+    }
 };
 
 } // namespace
 
 struct Graph::State {
+    BlockControls controls;
     std::array<SlotAudio, slotCount> capture;
     std::array<dsp::EffectCuts, CutTargetCount> cutFilters;
     dsp::AmpTone ampTone;
@@ -348,7 +396,8 @@ struct Graph::State {
 
 void Readout::clear() noexcept {
     useTenthPercent = 0; peakTenthPercent = 0; inputPeakMilli = 0; outputPeakMilli = 0;
-    overruns = 0; driverOverloads = 0; clips = 0;
+    overruns=0; driverOverloads=0; clips=0; inputClips=0;
+    longCallbackGaps=0; longestCallbackUs=0;
 }
 Graph::Graph() : state(std::make_unique<State>()) {
     for (int i = 0; i < ParameterCount; ++i) values[i] = parameters[i].initial;
@@ -359,8 +408,10 @@ Graph::~Graph() = default;
 float Graph::get(Parameter p) const noexcept { return values[p].load(std::memory_order_relaxed); }
 void Graph::set(Parameter p, float value) noexcept {
     const auto& spec = parameters[p];
-    if (std::isfinite(value))
-        values[p].store(std::clamp(value, spec.minimum, spec.maximum), std::memory_order_relaxed);
+    if (!std::isfinite(value)) return;
+    const float adjusted=std::clamp(value,spec.minimum,spec.maximum);
+    if (values[p].exchange(adjusted,std::memory_order_relaxed)!=adjusted)
+        parameterVersion.fetch_add(1,std::memory_order_release);
 }
 
 CutSetting Graph::cuts(int target) const noexcept {
@@ -432,32 +483,17 @@ void Graph::resetAudio() noexcept {
 
 void Graph::process(const float* input, float* output, int frames) noexcept {
     auto& s = *state;
-    std::array<float, ParameterCount> p{};
-    for (int i = 0; i < ParameterCount; ++i) p[i] = values[i].load(std::memory_order_relaxed);
-    const bool gate = p[GateOn] >= .5f, comp = p[CompOn] >= .5f;
-    const bool chorus = p[ChorusOn] >= .5f, delay = p[DelayOn] >= .5f, reverb = p[ReverbOn] >= .5f;
-    const float gateOpen = gate ? db(p[GateThreshold]) : 1.f;
-    const float gateClosed = gateOpen * .71f;
-    const int holdFrames = static_cast<int>(p[GateHold] * (rate * .001f));
-    // Fade describes a 20 dB gain transition; the remaining floor decays smoothly to zero.
-    const float gateRelease = gate ? follow(p[GateRelease] / 2.3025851f) : 0;
-    const bool sustainMode = p[CompStyle] >= .5f;
-    const float sustain = p[CompSustain] * .01f;
-    const float pick = p[CompPickAttack] * .01f;
-    const float compAttackMs = sustainMode ? 1.5f + 38.f * pick * pick : p[CompAttack];
-    const float compReleaseMs = sustainMode ? 85.f + 255.f * sustain : p[CompRelease];
-    const float compAttack = comp ? follow(compAttackMs) : 0, compRelease = comp ? follow(compReleaseMs) : 0;
-    const float compThreshold = sustainMode ? -13.f - 32.f * sustain : p[CompThreshold];
-    const float compSlope = 1.f - 1.f / (sustainMode ? 2.f + 5.f * sustain : p[CompRatio]);
-    const float makeup = comp ? db(sustainMode ? p[CompLevel] + 1.f + 13.f * sustain : p[CompMakeup]) : 1;
-    const float boost = p[BoostOn] >= .5f ? db(p[BoostDb]) : 1;
-    // Audio taper, exact heel mute and unity at toe: the midpoint is about -21 dB.
-    const float volume = std::expm1(p[Volume] * .04605170186f) / 99.f;
-    const float main = db(p[MainDb]), master = db(p[OutputDb]);
-    const float chMix = chorus ? p[ChorusMix] * .01f : 0;
-    const int repeats = static_cast<int>(p[DelayRepeats]);
-    const int division = static_cast<int>(p[DelayDivision]);
-    const int delaySamples = static_cast<int>(rate * 60.f * divisions[division] / p[DelayBpm]);
+    // The ASIO callback reuses derived control values until a user setting changes.
+    auto& controls=s.controls;
+    controls.refresh(values,parameterVersion.load(std::memory_order_acquire));
+    const auto& p=controls.p;
+    const bool gate=controls.gate, comp=controls.comp, chorus=controls.chorus;
+    const bool delay=controls.delay, reverb=controls.reverb, sustainMode=controls.sustainMode;
+    const int repeats=controls.repeats, delaySamples=controls.delaySamples, holdFrames=controls.holdFrames;
+    const float gateOpen=controls.gateOpen, gateClosed=controls.gateClosed, gateRelease=controls.gateRelease;
+    const float compAttack=controls.compAttack, compRelease=controls.compRelease;
+    const float compThreshold=controls.compThreshold, compSlope=controls.compSlope, makeup=controls.makeup;
+    const float boost=controls.boost, volume=controls.volume, main=controls.main, master=controls.master, chMix=controls.chMix;
     if (delay || s.delay.tail)
         s.delay.prepare(delay, repeats, delaySamples, p[DelayFeedback] * .01f, p[DelayFilter],
                         p[DelayGrit], p[DelaySmear], p[DelayModRate], p[DelayModDepth]);
@@ -473,8 +509,13 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
         models[i] = active[i].load(std::memory_order_acquire);
         on[i] = slot[i].enabled.load(std::memory_order_relaxed);
         if (models[i] && (on[i] || s.capture[i].mix > 0)) {
-            inTrim[i] = db(slot[i].inputDb.load(std::memory_order_relaxed));
-            outTrim[i] = db(slot[i].outputDb.load(std::memory_order_relaxed));
+            auto& st=s.capture[i];
+            const float inputDb=slot[i].inputDb.load(std::memory_order_relaxed);
+            const float outputDb=slot[i].outputDb.load(std::memory_order_relaxed);
+            if (st.inDb!=inputDb) { st.inDb=inputDb; st.inTarget=db(inputDb); }
+            if (st.outDb!=outputDb) { st.outDb=outputDb; st.outTarget=db(outputDb); }
+            inTrim[i]=st.inTarget;
+            outTrim[i]=st.outTarget;
         }
     }
 
@@ -498,13 +539,15 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
     }
     const bool ampEqActive=s.ampTone.active();
     float inPeak = 0, outPeak = 0;
-    unsigned clipped = 0;
+    unsigned clipped=0, clippedInput=0;
     for (int offset = 0; offset < frames; offset += sliceSize) {
         const int n = std::min(sliceSize, frames - offset);
-        std::array<float, sliceSize> signal{}, trimmed{}, modeled{};
+        std::array<float, sliceSize> signal, trimmed, modeled;
         for (int j = 0; j < n; ++j) {
             float x = clean(input[offset + j]);
-            inPeak = std::max(inPeak, std::abs(x));
+            const float inputLevel=std::abs(x);
+            inPeak=std::max(inPeak,inputLevel);
+            clippedInput+=inputLevel>=.999f;
             if (pre[CutsGate]) x=eq[CutsGate].pre(x);
             if (gate) {
                 const float level = std::abs(x);
@@ -606,6 +649,7 @@ void Graph::process(const float* input, float* output, int frames) noexcept {
     meter.inputPeakMilli.store(static_cast<int>(inPeak * 1000), std::memory_order_relaxed);
     meter.outputPeakMilli.store(static_cast<int>(outPeak * 1000), std::memory_order_relaxed);
     if (clipped) meter.clips.fetch_add(clipped, std::memory_order_relaxed);
+    if (clippedInput) meter.inputClips.fetch_add(clippedInput,std::memory_order_relaxed);
     completed.fetch_add(1, std::memory_order_release);
 }
 

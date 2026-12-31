@@ -35,7 +35,13 @@ Tone3000 모델 파일은 패키지에 포함하지 않습니다. 가지고 있�
 
 먼저 앰프 Lite 하나를 켜고 소리가 정상인지 확인합니다. 같은 256샘플 설정에서 드라이브 세 개, 컴프·게이트, 딜레이와 쉬머를 켜고 연주합니다. 그 상태로 페달을 조작하고 화면을 켜 둔 채 점검합니다. 안정적이면 128샘플도 비교합니다. ASIO 드라이버 설정 때문에 원하는 버퍼와 실제 버퍼가 다를 수 있으므로 화면 상단의 실제 값을 기준으로 봅니다.
 
-하단 Buffer는 최근 버퍼 처리율, Peak는 카운터를 초기화한 뒤의 최대값입니다. Overruns는 앱이 버퍼 시간 예산을 넘긴 횟수이고, Driver는 드라이버가 보고한 overload/resync 횟수입니다. ASIO reported는 드라이버가 보고한 입출력 지연 합계이며 별도로 잰 물리적 왕복 지연은 아닙니다. Audio Settings → Save performance report로 결과를 저장할 수 있습니다. 실제 끊김과 체감 지연은 연주하면서 판단합니다.
+하단 Buffer는 최근 버퍼 처리율, Peak는 카운터를 초기화한 뒤의 최대값입니다. Overruns는 앱이 버퍼 시간 예산을 넘긴 횟수이고, Driver는 드라이버가 보고한 overload/resync 횟수입니다. Gap은 오디오 콜백의 시작 간격이 버퍼 간격보다 크게 늘어난 횟수입니다. 기준은 버퍼 시간의 절반과 0.4ms 중 더 큰 만큼을 넘긴 경우입니다. Gap 수치만으로 실제 드롭아웃을 확정할 수는 없습니다.
+
+In !는 입력이 0 dBFS 근처까지 도달한 적이 있다는 뜻입니다. UR22C 입력 게인을 확인합니다. Out !는 최종 출력이 디지털 한계를 넘긴 적이 있다는 뜻입니다. 앱의 Master나 앞 단의 출력 레벨을 확인합니다. Audio Settings → Reset performance counters로 표시를 지울 수 있습니다.
+
+ASIO reported는 드라이버가 보고한 입력·출력 지연 합계입니다. 실제 왕복 지연을 재려면 Audio Settings → Measure round trip을 선택합니다. 앱이 기타 모니터링을 멈춘 상태에서 화면에 표시된 라인 출력과 라인 입력 1을 케이블로 연결합니다. 스피커를 음소거하고 UR22C의 MIX는 DAW 쪽 끝에 둔 뒤 dspMixFx의 Loopback을 끕니다. 테스트는 약 2초간 작은 펄스만 출력합니다. 결과를 확인한 다음 케이블을 분리하고 기타 모니터링을 다시 시작합니다. Audio Settings → Save performance report에는 콜백 간격, 입력·출력 클립, 마지막으로 측정한 왕복 지연이 기록됩니다.
+
+256샘플에서 끊김이 없으면 128샘플을 비교하고, 지연 차이가 느껴지면 64샘플로 낮춰 시험합니다. 32샘플은 같은 장비와 프리셋으로 더 긴 리허설에서 안정성이 확인될 때 사용합니다. UR22C의 ASIO 패널에서 Standard와 Low Latency 모드를 따로 비교할 수 있습니다. [UR22C 작동 매뉴얼](https://download.steinberg.net/downloads_hardware/UR-C/Manuals/UR22C_Operation_Manual_English.pdf#page=6)
 
 MakeMyEffectCheck.exe는 오디오 인터페이스 없이 NAM과 이펙트의 처리 시간만 비교할 수 있습니다.
 
@@ -50,7 +56,7 @@ Windows x64 MinGW-w64 GCC가 필요합니다. 저장소에서 아래처럼 빌�
 
     powershell -NoProfile -File .\build.ps1 -CompilerBin C:\path\to\w64devkit\bin
 
-프로그램은 C++와 Win32/GDI로 작성했습니다. ASIO 콜백은 미리 할당한 메모리로 처리하며, NAM 모델을 읽는 작업은 UI 스레드에서 수행합니다. A2 엔진이 CPU에 맞는 x86 SIMD 구현을 선택합니다. 비활성 NAM과 꼬리가 끝난 공간계는 처리 비용을 줄이도록 건너뜁니다. ASIO 출력에는 별도 룩어헤드 버퍼를 추가하지 않습니다.
+프로그램은 C++와 Win32/GDI로 작성했습니다. ASIO 콜백은 미리 할당한 메모리로 처리하며, NAM 모델을 읽는 작업은 UI 스레드에서 수행합니다. A2 엔진이 CPU에 맞는 x86 SIMD 구현을 선택합니다. 비활성 NAM과 꼬리가 끝난 공간계는 처리 비용을 줄이도록 건너뜁니다. ASIO 출력에는 별도 룩어헤드 버퍼를 추가하지 않습니다. 설정이 그대로면 오디오 버퍼마다 게인과 주요 제어 계수를 다시 계산하지 않습니다.
 
 이펙트 조작과 질감의 설계 참고 자료는 [BOSS CS-2 설명서](https://cdn.roland.com/assets/media/pdf/CS-2_OM.pdf), [Strymon TimeLine 설명서](https://www.strymon.net/manuals/TimeLine_UserManual_REVF.pdf), [Strymon BigSky 설명서](https://www.strymon.net/manuals/BigSky_UserManual_RevD.pdf)입니다. 오디오 처리는 이 프로젝트의 모노 DSP 구현입니다.
 

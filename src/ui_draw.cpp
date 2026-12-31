@@ -294,17 +294,20 @@ void App::drawStatus() {
     }
     const auto peak=graph.meter.peakTenthPercent.load();
     const auto over=graph.meter.overruns.load(), dropped=graph.meter.driverOverloads.load();
+    const auto gaps=graph.meter.longCallbackGaps.load();
+    const bool inputNearFull=graph.meter.inputClips.load()>0, outputClipped=graph.meter.clips.load()>0;
     const auto loaded=std::count_if(graph.slot.begin(),graph.slot.end(),[](const auto& slot) {return slot.enabled.load();});
     const auto input=std::clamp(graph.meter.inputPeakMilli.load(),0,1000);
     const auto output=std::clamp(graph.meter.outputPeakMilli.load(),0,1000);
     label(rect(25,638,525,34),L"NAM "+std::to_wstring(loaded)+L"    Buffer "+
           decimal(graph.meter.useTenthPercent.load()*.1f,1)+L"%    Peak "+
-          decimal(peak*.1f,1)+L"%    Overruns "+std::to_wstring(over)+L" / Driver "+std::to_wstring(dropped),
-          small,(over || dropped) ? warning : muted);
-    label(rect(594,638,32,34),L"In",small,muted);
-    fill(rect(627,651,105,6),border); fill(rect(627,651,input*105/1000,6),accent);
-    label(rect(760,638,37,34),L"Out",small,muted);
-    fill(rect(799,651,105,6),border); fill(rect(799,651,output*105/1000,6),output==1000 ? warning : accent);
+          decimal(peak*.1f,1)+L"%    Overruns "+std::to_wstring(over)+L" / Driver "+std::to_wstring(dropped)+
+          L" / Gap "+std::to_wstring(gaps),
+          small,(over || dropped || gaps) ? warning : muted);
+    label(rect(594,638,32,34),inputNearFull ? L"In !" : L"In",small,inputNearFull ? warning : muted);
+    fill(rect(627,651,105,6),border); fill(rect(627,651,input*105/1000,6),inputNearFull ? warning : accent);
+    label(rect(760,638,37,34),outputClipped ? L"Out !" : L"Out",small,outputClipped ? warning : muted);
+    fill(rect(799,651,105,6),border); fill(rect(799,651,output*105/1000,6),outputClipped ? warning : accent);
     label(rect(921,638,232,34),L"ASIO reported "+decimal(static_cast<float>(audio.reportedLatencyMs()),1)+L" ms",
           small,muted,DT_RIGHT);
 }
@@ -327,10 +330,10 @@ void App::paint(HDC target,RECT dirtyArea) {
         FillRect(canvas,&client,brush);
         DeleteObject(brush);
         label(rect(24,12,480,40),L"Make My Effect",heading);
-        const std::wstring rateLabel=audio.running() ? L"ASIO  ·  48 kHz / " + std::to_wstring(audio.frames()) :
-            L"48 kHz  ·  Audio stopped";
+        const std::wstring rateLabel=probing ? L"ASIO  ·  Round-trip test" :
+            audio.running() ? L"ASIO  ·  48 kHz / " + std::to_wstring(audio.frames()) : L"48 kHz  ·  Audio stopped";
         label(rect(539,13,271,38),rateLabel,small,muted,DT_RIGHT);
-        button(rect(824,14,102,35),cmdStart,audio.running() ? L"Stop Audio" : L"Start Audio");
+        button(rect(824,14,102,35),cmdStart,probing ? L"Stop Test" : audio.running() ? L"Stop Audio" : L"Start Audio");
         button(rect(935,14,221,35),cmdAudio,L"Audio Settings");
         line(24,59,1156,59);
         label(rect(24,74,536,36),presetPath.empty() ? L"Untitled rig" :

@@ -74,7 +74,8 @@ struct CutSetting {
 struct Readout {
     std::atomic<int> useTenthPercent{0}, peakTenthPercent{0};
     std::atomic<int> inputPeakMilli{0}, outputPeakMilli{0};
-    std::atomic<unsigned> overruns{0}, driverOverloads{0}, clips{0};
+    std::atomic<unsigned> overruns{0}, driverOverloads{0}, clips{0}, inputClips{0};
+    std::atomic<unsigned> longCallbackGaps{0}, longestCallbackUs{0};
     void clear() noexcept;
 };
 
@@ -108,6 +109,7 @@ private:
     };
     std::unique_ptr<State> state;
     std::array<std::atomic<float>, ParameterCount> values;
+    std::atomic<uint64_t> parameterVersion{0};
     std::array<std::atomic<uint64_t>, CutTargetCount> cutValues{};
     std::array<std::atomic<Capture*>, slotCount> active{};
     std::array<std::unique_ptr<Capture>, slotCount> owned;

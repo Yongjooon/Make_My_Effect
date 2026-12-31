@@ -143,7 +143,7 @@ bool AudioHost::load(HWND handle, const AudioConfig& config) {
     return true;
 }
 
-bool AudioHost::open(HWND handle, const AudioConfig& config) {
+bool AudioHost::open(HWND handle, const AudioConfig& config, LatencyProbe* test) {
     close();
     message.clear();
     if (!load(handle, config)) return false;
@@ -160,9 +160,12 @@ bool AudioHost::open(HWND handle, const AudioConfig& config) {
         return fail(L"The ASIO driver did not supply usable channel and buffer information.");
     inputs = nIn;
     outputs = nOut;
+    if (test && (config.input<0 || config.input>=inputs || config.outputLeft<0 || config.outputLeft>=outputs))
+        return fail(L"The selected line input or output is unavailable.");
+    probe=test;
     input = std::clamp(config.input, 0, inputs - 1);
     left = std::clamp(config.outputLeft, 0, outputs - 1);
-    right = config.outputRight < 0 || config.outputRight >= outputs || config.outputRight == left ?
+    right = probe || config.outputRight < 0 || config.outputRight >= outputs || config.outputRight == left ?
             -1 : config.outputRight;
     bufferFrames = nearestSize(minimum, maximum, preferred, granularity, config.requestedFrames);
     if (!bufferFrames) return fail(L"No supported ASIO buffer size was found.");
@@ -182,11 +185,17 @@ bool AudioHost::open(HWND handle, const AudioConfig& config) {
     }
     in.resize(bufferFrames);
     out.resize(bufferFrames);
-    graph.resetAudio();
-    graph.meter.clear();
+    if (probe) probe->prepare();
+    else {
+        graph.resetAudio();
+        graph.meter.clear();
+    }
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
-    budgetTicks = std::max<int64_t>(1, frequency.QuadPart * bufferFrames / rate);
+    clockFrequency=std::max<int64_t>(1,frequency.QuadPart);
+    budgetTicks=std::max<int64_t>(1,clockFrequency*bufferFrames/rate);
+    longGapTicks=budgetTicks+std::max(budgetTicks/2,clockFrequency/2500);
+    lastCallback=0;
     callbacks = { bufferSwitch, sampleRateChanged, asioMessage, bufferTime };
     if (device->createBuffers(buffers.data(), channelCount, bufferFrames, &callbacks) != ASE_OK)
         return fail(L"ASIO could not create the buffers. Try the driver's buffer panel or another buffer size.");
@@ -212,6 +221,7 @@ void AudioHost::close() {
     }
     device = nullptr;
     started = created = outputReady = false;
+    probe=nullptr;
     inputLatency = outputLatency = 0;
     graph.collect(true);
 }
@@ -251,10 +261,10 @@ long AudioHost::asioMessage(long selector, long value, void*, double*) {
         case kAsioEngineVersion: return 2;
         case kAsioSupportsTimeInfo: return 1;
         case kAsioOverload:
-            if (host) host->graph.meter.driverOverloads.fetch_add(1, std::memory_order_relaxed);
+            if (host && !host->probe) host->graph.meter.driverOverloads.fetch_add(1, std::memory_order_relaxed);
             return 1;
         case kAsioResyncRequest:
-            if (host) host->graph.meter.driverOverloads.fetch_add(1, std::memory_order_relaxed);
+            if (host && !host->probe) host->graph.meter.driverOverloads.fetch_add(1, std::memory_order_relaxed);
             return 1;
         case kAsioResetRequest:
         case kAsioLatenciesChanged:
@@ -271,12 +281,23 @@ void AudioHost::render(long which) noexcept {
     const unsigned mode = _mm_getcsr();
     _mm_setcsr(mode | 0x8040); // Flush subnormal reverb and compressor tails on this callback.
     unpack(buffers[0].buffers[which], formats[0], in.data(), bufferFrames);
-    graph.process(in.data(), out.data(), bufferFrames);
+    if (probe) probe->process(in.data(),out.data(),bufferFrames);
+    else graph.process(in.data(),out.data(),bufferFrames);
     for (int i = 1; i < channelCount; ++i)
         pack(out.data(), formats[i], buffers[i].buffers[which], bufferFrames);
     _mm_setcsr(mode);
     if (outputReady) device->outputReady();
+    if (probe) return;
     QueryPerformanceCounter(&last);
+    auto& meter=graph.meter;
+    const auto gap=first.QuadPart-lastCallback;
+    if (lastCallback && gap>0) {
+        const auto us=static_cast<unsigned>(std::min(gap,clockFrequency*10)*1000000/clockFrequency);
+        auto peak=meter.longestCallbackUs.load(std::memory_order_relaxed);
+        if (us>peak) meter.longestCallbackUs.compare_exchange_strong(peak,us,std::memory_order_relaxed);
+        if (gap>longGapTicks) meter.longCallbackGaps.fetch_add(1,std::memory_order_relaxed);
+    }
+    lastCallback=first.QuadPart;
     const auto elapsed = std::max<int64_t>(0, last.QuadPart - first.QuadPart);
     const int usage = static_cast<int>(std::min<int64_t>(100000, 1000 * elapsed / budgetTicks));
     graph.meter.useTenthPercent.store(usage, std::memory_order_relaxed);

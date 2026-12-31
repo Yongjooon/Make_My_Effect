@@ -26,6 +26,7 @@ struct App {
     explicit App(std::filesystem::path folder);
     ~App();
     Graph graph;
+    LatencyProbe latencyProbe;
     AudioHost audio;
     Settings settings;
     std::filesystem::path folder, settingsPath, presetPath;
@@ -43,7 +44,9 @@ struct App {
     int page = 0, view = 0, selection = 0, focused = 0, cutSelection = 0;
     int grabX = 0, grabY = 0;
     float grabPosition = 0;
-    bool dragging = false, dirty = false, started = false;
+    bool dragging = false, dirty = false, probing = false;
+    double probeDeadline=0;
+    std::wstring lastLatencyCheck;
     int learning = 0, calibrate = 0;
     bool momentary = false;
     std::wstring notice = L"Select your ASIO device to start.";
@@ -84,6 +87,9 @@ struct App {
 
     void chooseAudio();
     void startAudio();
+    void beginLatencyTest();
+    void pollLatencyTest();
+    void stopLatencyTest(const wchar_t* noticeText);
     void saveSettings();
     void chooseMidi();
     bool openMidi(const std::wstring&);

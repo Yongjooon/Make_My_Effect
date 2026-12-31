@@ -28,6 +28,7 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             return 0;
         }
         case WM_TIMER: {
+            if (probing) pollLatencyTest();
             graph.collect(!audio.running());
             const RECT status=screenRect({0,630,canvasW,canvasH});
             if (audio.running()) InvalidateRect(hwnd,&status,FALSE);
@@ -142,6 +143,7 @@ LRESULT App::message(UINT event,WPARAM wp,LPARAM lp) {
             return 0;
         case audioResetMessage:
             if (wp==1) audio.refreshLatency();
+            else if (probing) stopLatencyTest(L"Driver reset during test. Disconnect the test cable before restarting.");
             else if (audio.running()) { audio.close(); startAudio(); }
             return 0;
         case WM_CLOSE:

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <iasiodrv.h>
 #include "rig.h"
+#include "latency_probe.h"
 
 namespace pb {
 
@@ -24,7 +25,7 @@ class AudioHost {
 public:
     explicit AudioHost(Graph& graph) : graph(graph) {}
     ~AudioHost() { close(); }
-    bool open(HWND window, const AudioConfig& config);
+    bool open(HWND window, const AudioConfig& config, LatencyProbe* test=nullptr);
     void close();
     void refreshLatency();
     bool driverPanel(HWND window, const AudioConfig& config);
@@ -35,7 +36,9 @@ public:
     int inputIndex() const noexcept { return input; }
     int leftIndex() const noexcept { return left; }
     int rightIndex() const noexcept { return right; }
-    double reportedLatencyMs() const noexcept { return (double(inputLatency) + outputLatency) * 1000 / rate; }
+    double reportedInputMs() const noexcept { return double(inputLatency) * 1000 / rate; }
+    double reportedOutputMs() const noexcept { return double(outputLatency) * 1000 / rate; }
+    double reportedLatencyMs() const noexcept { return reportedInputMs()+reportedOutputMs(); }
     std::wstring message;
 
 private:
@@ -55,7 +58,8 @@ private:
     int bufferFrames = 0, inputs = 0, outputs = 0;
     int input = 0, left = 0, right = -1, channelCount = 0;
     long inputLatency = 0, outputLatency = 0;
-    int64_t budgetTicks = 1;
+    int64_t budgetTicks = 1, lastCallback = 0, longGapTicks = 0, clockFrequency = 1;
+    LatencyProbe* probe = nullptr;
     std::array<ASIOBufferInfo, 3> buffers{};
     std::array<ASIOSampleType, 3> formats{};
     ASIOCallbacks callbacks{};

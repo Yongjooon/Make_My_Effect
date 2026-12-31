@@ -109,8 +109,13 @@ void App::startAudio() {
     if (settings.audio.driverId.empty()) { flash(L"No 64-bit ASIO drivers found. Connect your interface and install its driver."); return; }
     try {
         if (audio.open(hwnd,settings.audio)) {
-            flash(driverName(settings.audio)+L"  ·  48 kHz / "+std::to_wstring(audio.frames())+
-                  L"  ·  Input "+std::to_wstring(audio.inputIndex()+1));
+            if (audio.frames()!=settings.audio.requestedFrames) {
+                flash(L"Driver opened "+std::to_wstring(audio.frames())+L" samples (requested "+
+                      std::to_wstring(settings.audio.requestedFrames)+L"). Check the driver control panel.");
+            } else {
+                flash(driverName(settings.audio)+L"  ·  48 kHz / "+std::to_wstring(audio.frames())+
+                      L"  ·  Input "+std::to_wstring(audio.inputIndex()+1));
+            }
             saveSettings();
         } else flash(audio.message);
     } catch(const std::exception& e) {
@@ -121,6 +126,7 @@ void App::startAudio() {
 }
 
 void App::chooseAudio() {
+    if (probing) return;
     const auto all=drivers();
     HMENU menu=CreatePopupMenu(), devices=CreatePopupMenu(), in=CreatePopupMenu(),
           left=CreatePopupMenu(), right=CreatePopupMenu(), sizes=CreatePopupMenu();
@@ -147,6 +153,7 @@ void App::chooseAudio() {
     item(menu,2,L"Open driver control panel",false,!settings.audio.driverId.empty());
     item(menu,3,L"Reset performance counters",false,audio.running());
     item(menu,4,L"Save performance report");
+    item(menu,5,L"Measure round trip...",false,!settings.audio.driverId.empty());
     const auto location=screenRect({935,50,935,50});
     const auto id=show(hwnd,menu,location.left,location.top);
     if (!id) return;
@@ -157,6 +164,7 @@ void App::chooseAudio() {
     }
     if (id==3) { graph.meter.clear(); flash(L"Performance counters reset."); return; }
     if (id==4) { writeReport(); return; }
+    if (id==5) { beginLatencyTest(); return; }
     if (id>=1000 && id<1000+driverCount) settings.audio.driverId=all[id-1000].id;
     else if (id>=200 && id<232) settings.audio.input=static_cast<int>(id)-200;
     else if (id>=300 && id<332) settings.audio.outputLeft=static_cast<int>(id)-300;
@@ -164,6 +172,79 @@ void App::chooseAudio() {
     else if (id>=500 && id<500+std::size(sizeOptions)) settings.audio.requestedFrames=sizeOptions[id-500];
     if (audio.running()) { audio.close(); startAudio(); }
     else { flash(driverName(settings.audio)+L" selected."); saveSettings(); }
+}
+
+void App::beginLatencyTest() {
+    if (probing || settings.audio.driverId.empty()) return;
+    audio.close();
+    InvalidateRect(hwnd,nullptr,FALSE);
+    const auto lineOut=std::to_wstring(settings.audio.outputLeft+1);
+    const auto prompt=L"Connect ASIO line output "+lineOut+
+        L" to line input 1 with a line cable.\n"
+        L"Mute your speakers. Set UR22C MIX fully to DAW and turn off Loopback in dspMixFx.\n\n"
+        L"This plays a quiet test signal for about 2 seconds. Guitar monitoring is stopped during the test.";
+    if (MessageBoxW(hwnd,prompt.c_str(),L"Measure Round Trip",MB_OKCANCEL|MB_ICONINFORMATION|MB_DEFBUTTON2)!=IDOK) {
+        flash(L"Audio stopped. Disconnect the test cable before starting the guitar rig.");
+        return;
+    }
+    auto testConfig=settings.audio;
+    testConfig.input=0;
+    testConfig.outputRight=-1;
+    try {
+        if (!audio.open(hwnd,testConfig,&latencyProbe)) {
+            flash(audio.message);
+            return;
+        }
+    } catch(const std::exception& e) {
+        audio.close();
+        flash(fromUtf8(e.what()));
+        return;
+    }
+    probing=true;
+    probeDeadline=nowSeconds()+7;
+    flash(L"Measuring round-trip latency...");
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+void App::stopLatencyTest(const wchar_t* noticeText) {
+    if (!probing) return;
+    probing=false;
+    audio.close();
+    flash(noticeText);
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+void App::pollLatencyTest() {
+    if (!probing) return;
+    if (!latencyProbe.done()) {
+        if (nowSeconds()>probeDeadline)
+            stopLatencyTest(L"Test timed out. Disconnect the test cable before restarting.");
+        return;
+    }
+    const int frames=audio.frames();
+    const auto reported=audio.reportedLatencyMs();
+    probing=false;
+    audio.close();
+    const auto measured=latencyProbe.result();
+    std::wstring body;
+    if (measured.reliable) {
+        lastLatencyCheck=driverName(settings.audio)+L" / 48 kHz / "+std::to_wstring(frames)+L" frames: "+
+                          decimal(static_cast<float>(measured.milliseconds()),2)+L" ms, "+
+                          std::to_wstring(measured.detected)+L" pulses, spread "+
+                          std::to_wstring(measured.spread)+L" samples";
+        body=L"Measured "+decimal(static_cast<float>(measured.milliseconds()),2)+L" ms round trip at "+
+             std::to_wstring(frames)+L" samples / 48 kHz.\n"
+             L"Driver report: "+decimal(static_cast<float>(reported),2)+L" ms.\n";
+    } else {
+        lastLatencyCheck=L"Unconfirmed ("+std::to_wstring(measured.detected)+L" matching pulses)";
+        body=L"No consistent return signal. Check the line cable and line input level; the selected interface mode or loopback routing may also affect the test.\n";
+    }
+    body+=L"\nDisconnect the test cable before starting the guitar rig.";
+    flash(measured.reliable ? L"Round trip "+decimal(static_cast<float>(measured.milliseconds()),2)+
+          L" ms. Disconnect the test cable before starting audio." :
+          L"Measurement unavailable. Disconnect the test cable before starting audio.");
+    InvalidateRect(hwnd,nullptr,FALSE);
+    MessageBoxW(hwnd,body.c_str(),L"Measure Round Trip",MB_OK|MB_ICONINFORMATION);
 }
 
 bool App::openMidi(const std::wstring& name) {
@@ -384,10 +465,15 @@ void App::writeReport() {
        <<"Requested buffer: "<<settings.audio.requestedFrames<<"\n"
        <<"Last opened buffer: "<<audio.frames()<<"\n"
        <<"Stream running: "<<audio.running()<<"\n"
-       <<"ASIO-reported input + output latency (ms while open): "<<audio.reportedLatencyMs()<<"\n"
+       <<"ASIO-reported latency (ms, input / output / total while open): "
+       <<audio.reportedInputMs()<<" / "<<audio.reportedOutputMs()<<" / "<<audio.reportedLatencyMs()<<"\n"
+       <<"Last hardware loopback: "<<toUtf8(lastLatencyCheck.empty()?L"Not run":lastLatencyCheck)<<"\n"
        <<"Peak processing / buffer time (%): "<<graph.meter.peakTenthPercent.load()*.1<<"\n"
        <<"App overruns: "<<graph.meter.overruns.load()<<"\n"
        <<"Driver overload/resync notices: "<<graph.meter.driverOverloads.load()<<"\n"
+       <<"Long callback gaps: "<<graph.meter.longCallbackGaps.load()<<"\n"
+       <<"Longest callback gap (ms): "<<graph.meter.longestCallbackUs.load()*.001<<"\n"
+       <<"Input near full-scale samples: "<<graph.meter.inputClips.load()<<"\n"
        <<"Clipped output samples: "<<graph.meter.clips.load()<<"\n";
     for (int i=0;i<slotCount;++i) if (const auto* model=graph.info(i))
         out<<(i==ampSlot?"Amp ":"Drive "+std::to_string(i+1)+" ")
@@ -478,7 +564,8 @@ void App::dispatch(int id) {
     else if (id==cmdAudio) chooseAudio();
     else if (id==cmdMidi) chooseMidi();
     else if (id==cmdStart) {
-        if (audio.running()) { audio.close(); flash(L"Audio stopped."); }
+        if (probing) stopLatencyTest(L"Test stopped. Disconnect the test cable before restarting.");
+        else if (audio.running()) { audio.close(); flash(L"Audio stopped."); }
         else startAudio();
     } else if (id==cmdTap) { graph.tap(nowSeconds()); dirty=true; }
     else if (id==cmdPage) page=1-page;
